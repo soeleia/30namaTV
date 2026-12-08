@@ -56,6 +56,20 @@ class UpNextTest {
     }
 
     @Test
+    fun autoplayCountdown() {
+        val none = Long.MAX_VALUE
+        assertEquals(10, autoplayIn(10_000, none, 1f)) // the countdown starts: 10
+        assertEquals(10, autoplayIn(9_001, none, 1f))
+        assertEquals(9, autoplayIn(9_000, none, 1f))
+        assertEquals(1, autoplayIn(1, none, 1f)) // the last moment still says 1
+        assertEquals(0, autoplayIn(0, none, 1f)) // due: nothing left to say
+        assertEquals(3, autoplayIn(8_000, 3_000, 1f)) // the file ends first, and plays the next then
+        assertEquals(3, autoplayIn(none, 5_000, 2f)) // a key stopped the countdown; the end at double speed
+        assertEquals(0, autoplayIn(none, 25_000, 1f)) // more than ten seconds off
+        assertEquals(0, autoplayIn(none, none, 1f)) // neither
+    }
+
+    @Test
     fun marks() {
         assertEquals(2_580L, seconds("00:43:00"))
         assertEquals(95L, seconds("1:35"))

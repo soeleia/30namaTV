@@ -848,6 +848,11 @@ class PlayerFragment : VideoSupportFragment() {
     private var due = 0L
     private var counted = 0L
     private var onDue: (() -> Unit)? = null
+    /** The countdown fills the pill as it runs; not the next episode's under Motion.reduced, whose seconds say it. */
+    private var sweeps = true
+    /** The pill's label as offered, and the seconds to autoplay [sayAutoplay] has put on it (0: none). */
+    private var skipLabel: CharSequence = ""
+    private var secondsSaid = 0
     /** Where the file was picked up part-way, in ms (0: from its start); the pill offers the start from there for [START_OVER_MS]. */
     private var startOverMs = 0L
     /** Episodes autoplayed in a row with no key pressed in between. */
@@ -866,6 +871,8 @@ class PlayerFragment : VideoSupportFragment() {
     private val autoplays get() = Settings.autoplay && unattended < 3 && sleep != SLEEP_END
 
     private fun autoplayNext() {
+        // The file's end plays it too: a countdown still running would count on into the next file and skip it.
+        stopCountdown()
         unattended++
         nextEpisode()
     }
@@ -954,13 +961,15 @@ class PlayerFragment : VideoSupportFragment() {
         }
         if (label != offered) offer(label, action, next)
         syncCountdown()
+        sayAutoplay()
     }
 
     /**
      * Puts [label] on the pill, its glyph beside it (0 takes the pill away). The next episode says
-     * which one it is and, with autoplay, counts down 10 s to it; with Settings' auto-skip, an intro
-     * or recap takes itself after a 1.5 s sweep that says so (Back keeps it), once per mark and file,
-     * so seeking back into one on purpose offers the pill instead.
+     * which one it is and, with autoplay, counts down 10 s to it, the seconds on its label
+     * ([sayAutoplay]); with Settings' auto-skip, an intro or recap takes itself after a 1.5 s sweep
+     * that says so (Back keeps it), once per mark and file, so seeking back into one on purpose
+     * offers the pill instead.
      */
     private fun offer(label: Int, action: (() -> Unit)?, next: JSONObject? = null) {
         if (label == 0) {
@@ -970,6 +979,7 @@ class PlayerFragment : VideoSupportFragment() {
         stopCountdown()
         offered = label
         skipAction = action
+        secondsSaid = 0
         if (label != 0) {
             val context = requireContext()
             val text = SpannableStringBuilder(getString(label))
@@ -982,6 +992,10 @@ class PlayerFragment : VideoSupportFragment() {
                     text.setSpan(span, from, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             skip.text = text
+            skipLabel = text
+            skip.minWidth = resources.getDimensionPixelSize(R.dimen.button_min_width) // as wide as its own label needs
+            // TalkBack reads the offer as it comes (the live region), not each second put on it after.
+            skip.contentDescription = text
             val glyph = ContextCompat.getDrawable(context, when (label) {
                 R.string.next_episode -> R.drawable.player_skip_next
                 R.string.player_start_over -> R.drawable.player_start_over
@@ -1009,6 +1023,8 @@ class PlayerFragment : VideoSupportFragment() {
         due = ms
         counted = 0
         onDue = then
+        sweeps = offered != R.string.next_episode || !Motion.reduced
+        sayAutoplay()
         syncCountdown()
     }
 
@@ -1033,8 +1049,36 @@ class PlayerFragment : VideoSupportFragment() {
             return
         }
         counted += delta.coerceAtMost(100) // a stalled frame doesn't leap ahead
-        fill().level = (counted * 10_000 / due).toInt().coerceAtMost(10_000)
-        if (counted >= due) onDue?.let(::take)
+        if (sweeps) fill().level = (counted * 10_000 / due).toInt().coerceAtMost(10_000)
+        if (counted >= due) onDue?.let(::take) else sayAutoplay()
+    }
+
+    /**
+     * The next episode's pill says how soon autoplay plays it, over its last ten seconds
+     * (autoplayIn): the countdown's rest, or this file's end, which plays it as well, whichever comes
+     * first. A key stops the countdown but not the end, so the seconds to that come back for its last
+     * ten. Called on each frame of the countdown (its own TimeAnimator, the clock autoplay goes by)
+     * and each second ([updateSkip]), it does arithmetic only; the label changes with the second, and
+     * the pill keeps the widest it has been, so it doesn't shrink at 9.
+     */
+    // ponytail: with the countdown stopped, the file's end is said from the 1 s tick, up to a second behind; it fires on the player's own end regardless.
+    private fun sayAutoplay() {
+        val seconds = if (offered != R.string.next_episode || due == 0L && !autoplays) 0 else {
+            val duration = player.duration
+            autoplayIn(if (due > 0) due - counted else Long.MAX_VALUE,
+                if (duration > 0) duration - player.currentPosition else Long.MAX_VALUE, player.playbackParameters.speed)
+        }
+        if (seconds == secondsSaid) return
+        secondsSaid = seconds
+        if (seconds == 0) {
+            skip.text = skipLabel
+            skip.minWidth = resources.getDimensionPixelSize(R.dimen.button_min_width)
+            return
+        }
+        val head = getString(R.string.next_episode).length
+        skip.text = SpannableStringBuilder(skipLabel).replace(0, head, getString(R.string.next_episode_in, seconds.toString().localDigits()))
+        skip.measure(0, 0)
+        skip.minWidth = maxOf(skip.minWidth, skip.measuredWidth)
     }
 
     private fun remainingMark() {
@@ -1066,11 +1110,12 @@ class PlayerFragment : VideoSupportFragment() {
         }
         if (ok && skip.isFocused) return false // the pill's own click
         if (due > 0 && code !in PASSIVE_KEYS) {
-            if (code == KeyEvent.KEYCODE_BACK) {
-                if (!down) stopCountdown()
-                return true
+            val back = code == KeyEvent.KEYCODE_BACK
+            if (!back || !down) {
+                stopCountdown()
+                sayAutoplay() // its seconds go with it (or count to the file's end, which still plays the next)
             }
-            stopCountdown()
+            if (back) return true
         }
         if (!skip.isFocused) return false
         if (down) tickle()

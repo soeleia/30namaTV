@@ -143,6 +143,9 @@
     <string name="audio_language">زبان صدا</string>
     <string name="episodes">قسمت‌ها</string>
     <string name="next_episode">قسمت بعد</string>
+    <!-- The pill over the last ten seconds before autoplay plays the next episode; %s is the seconds
+         left, in Persian digits. "ثانیه" says what the number is: bare beside «فصل ۱، قسمت ۲» it read as an episode. -->
+    <string name="next_episode_in">قسمت بعد تا %1$s ثانیه</string>
     <string name="skip_intro">رد تیتراژ</string>
 
     <string name="no_internet">ارتباط با سرور برقرار نشد.</string>

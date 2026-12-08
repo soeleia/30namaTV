@@ -38,3 +38,14 @@ fun seconds(hms: String): Long? {
 
 /** Where a file's credits start (`options.end`); a 0 mark is no mark. */
 val JSONObject.endMark get() = str("options", "end")?.let(::seconds)?.takeIf { it > 0 }
+
+/**
+ * The seconds, 1 to 10, the next episode's pill says autoplay is away (PlayerFragment.sayAutoplay):
+ * the countdown's rest ([countdownMs] of playing time) or the file's end ([toEndMs] of it, played at
+ * [speed]), whichever plays the next file first; Long.MAX_VALUE for either one there isn't. 0 says
+ * nothing: more than ten seconds off, or due. Whole seconds rounded up, so the last one reads 1.
+ */
+fun autoplayIn(countdownMs: Long, toEndMs: Long, speed: Float): Int {
+    val ms = minOf(countdownMs, (toEndMs / speed.toDouble()).toLong())
+    return if (ms <= 0 || ms > 10_000) 0 else ((ms + 999) / 1000).toInt()
+}

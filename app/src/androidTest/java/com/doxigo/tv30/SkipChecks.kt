@@ -157,7 +157,9 @@ object SkipChecks {
             runOnMainSync {
                 player.pause()
                 before = level()
+                check(Regex("[0-9۰-۹]").containsMatchIn(skip.text)) { "Next-episode pill doesn't say its seconds: ${skip.text}" }
             }
+            capture("skip-next-countdown")
             SystemClock.sleep(600)
             runOnMainSync { check(abs(level() - before) <= 30) { "Next-episode countdown moved while paused" } }
             runOnMainSync { player.play() }
