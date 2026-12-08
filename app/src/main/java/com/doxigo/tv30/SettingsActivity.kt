@@ -507,6 +507,7 @@ class SettingsActivity : TvActivity() {
         val sizes = resources.getStringArray(R.array.subtitle_sizes)
         val colors = resources.getStringArray(R.array.subtitle_colors)
         val backgrounds = resources.getStringArray(R.array.subtitle_backgrounds)
+        val positions = resources.getStringArray(R.array.subtitle_positions)
         return listOf(
             Group(0, listOf(
                 cycle(R.string.settings_subtitle_language, text(R.string.settings_subtitle_language_help), listOf("off", "fa", "en"), { Settings.subtitle }, { Settings.subtitle = it }) {
@@ -517,17 +518,22 @@ class SettingsActivity : TvActivity() {
                 cycle(R.string.subtitle_size, text(R.string.settings_subtitle_size_help), sizes.indices.toList(), { Settings.subtitleSize }, { Settings.subtitleSize = it }) { sizes[it] },
                 cycle(R.string.subtitle_color, text(R.string.settings_subtitle_color_help), colors.indices.toList(), { Settings.subtitleColor }, { Settings.subtitleColor = it }) { colors[it] },
                 cycle(R.string.subtitle_background, text(R.string.settings_subtitle_background_help), backgrounds.indices.toList(), { Settings.subtitleBackground }, { Settings.subtitleBackground = it }) { backgrounds[it] },
+                cycle(R.string.settings_subtitle_position, text(R.string.settings_subtitle_position_help), positions.indices.toList(), { Settings.subtitlePosition }, { Settings.subtitlePosition = it }) { positions[it] },
             )),
         )
     }
 
     /**
      * A line of subtitle as the player sets it: the same share of the screen's height, colours and
-     * box, its baseline 9% above the bottom edge, in the language chosen.
+     * box, its baseline as high above the bottom edge as Settings puts it, in the language chosen.
+     * A new position glides the line there from where it sat, as the chip's value slides in (a
+     * fade in place under reduce motion), so the move reads as the same line going up or down.
      */
     // ponytail: a shadow stands in for the player's black outline when there is no box; share CueView if the two ever drift.
     private fun styleSample() {
         val height = resources.displayMetrics.heightPixels
+        val params = sample.layoutParams as FrameLayout.LayoutParams
+        val was = params.bottomMargin + sample.paint.fontMetricsInt.descent // the baseline as it sits
         val em = height * Settings.subtitleHeightShare
         val box = Settings.subtitleBoxColor
         val english = Settings.subtitle == "en"
@@ -542,8 +548,14 @@ class SettingsActivity : TvActivity() {
         if (Color.alpha(box) == 0) sample.setShadowLayer(0.12f * em, 0f, 0.03f * em, Color.BLACK) else sample.setShadowLayer(0f, 0f, 0f, 0)
         val pad = (0.35f * em).toInt()
         sample.setPadding(pad, 0, pad, 0)
-        (sample.layoutParams as FrameLayout.LayoutParams).bottomMargin = (height * 0.09f).toInt() - sample.paint.fontMetricsInt.descent
+        val baseline = (height * Settings.subtitleBaselineShare).toInt()
+        params.bottomMargin = baseline - sample.paint.fontMetricsInt.descent
         sample.requestLayout()
+        // Only the baseline's own move: a size change keeps it put, so the line doesn't bob.
+        if (baseline == was || sample.visibility != View.VISIBLE || Motion.fast) return
+        sample.translationY = Motion.travel(baseline - was + sample.translationY) // from where it shows, mid-glide too
+        if (Motion.reduced) sample.alpha = 0f
+        sample.animate().alpha(1f).translationY(0f).setStartDelay(0).setInterpolator(Motion.easeOut).setDuration(Motion.ENTER).start()
     }
 
     private fun app(): List<Group> = listOf(

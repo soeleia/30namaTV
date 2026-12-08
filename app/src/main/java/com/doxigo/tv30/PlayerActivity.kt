@@ -1171,9 +1171,8 @@ class PlayerFragment : VideoSupportFragment() {
         val picked = finds.added.values.firstOrNull { it.id == finds.picked }
         val language = Locale.forLanguageTag(picked?.language ?: prefs.getString("subtitle", "fa")!!)
         cues.textDirection = if (TextUtils.getLayoutDirectionFromLocale(language) == View.LAYOUT_DIRECTION_RTL) View.TEXT_DIRECTION_RTL else View.TEXT_DIRECTION_LTR
-        // The last line's baseline 9% of the screen above its bottom edge: the broadcast and
-        // streaming spot, inside the title-safe area.
-        (cues.layoutParams as FrameLayout.LayoutParams).bottomMargin = (resources.displayMetrics.heightPixels * 0.09f).toInt() - cues.paint.fontMetricsInt.descent
+        // The last line's baseline where Settings puts it (9% of the screen above its bottom edge unless moved).
+        (cues.layoutParams as FrameLayout.LayoutParams).bottomMargin = (resources.displayMetrics.heightPixels * Settings.subtitleBaselineShare).toInt() - cues.paint.fontMetricsInt.descent
         cues.requestLayout()
         placeCues(spot)
     }

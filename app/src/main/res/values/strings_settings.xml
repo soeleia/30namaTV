@@ -52,6 +52,8 @@
     <string name="settings_subtitle_size_help">از روی مبل بسنجید: نمونهٔ پایین صفحه همان اندازه و جایی است که در پخش می‌بینید.</string>
     <string name="settings_subtitle_color_help">زرد روی صحنه‌های روشن خواناتر است.</string>
     <string name="settings_subtitle_background_help">نیمه‌شفاف متن را خوانا نگه می‌دارد و تصویر کمتری را می‌پوشاند.</string>
+    <string name="settings_subtitle_position">جای زیرنویس</string>
+    <string name="settings_subtitle_position_help">اگر تلویزیون پایین تصویر را نشان نمی‌دهد یا زیرنویس روی نوشته‌های خود فیلم می‌افتد، آن را بالاتر ببرید.</string>
     <!-- The live sample, in the subtitles' own language rather than the interface's. -->
     <string name="settings_sample_fa" translatable="false">زیرنویس این‌طور دیده می‌شود.</string>
     <string name="settings_sample_en" translatable="false">Subtitles look like this.</string>

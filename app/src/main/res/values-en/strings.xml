@@ -118,6 +118,12 @@
         <item>Pale dark</item>
         <item>No color</item>
     </string-array>
+    <string-array name="subtitle_positions">
+        <item>Lower</item>
+        <item>Standard</item>
+        <item>Higher</item>
+        <item>Highest</item>
+    </string-array>
     <string name="quality">Quality</string>
     <string name="auto">Auto</string>
     <string name="audio_channels">Audio channels</string>

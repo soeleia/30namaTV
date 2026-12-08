@@ -96,6 +96,10 @@ object Settings {
     var subtitleBackground: Int
         get() = prefs.getInt("sub_bg", 1).coerceIn(0, 2)
         set(v) = prefs.edit().putInt("sub_bg", v).apply()
+    /** Index into R.array.subtitle_positions and [subtitleBaselineShare]; set on Settings' page only. */
+    var subtitlePosition: Int
+        get() = prefs.getInt("sub_position", 1).coerceIn(0, 3)
+        set(v) = prefs.edit().putInt("sub_position", v).apply()
 
     /** The model Make Persian subtitles translates with (a Translator.Model id); "" leaves it to Translator. */
     var translatorModel: String
@@ -116,6 +120,13 @@ object Settings {
 
     /** Subtitle text as a share of the screen's height; "medium" is about 5%, as streaming apps set it. */
     val subtitleHeightShare get() = floatArrayOf(0.036f, 0.042f, 0.049f, 0.058f, 0.068f)[subtitleSize]
+    /**
+     * How far above the screen's bottom edge the last line's baseline sits, as a share of its height:
+     * 9% is the broadcast and streaming spot, inside the title-safe area; the higher ones clear a TV
+     * that crops its edges or a line burned into the picture. Even 3% steps, topping out at 15%: the
+     * Settings sample at 20% ran into the options card above it.
+     */
+    val subtitleBaselineShare get() = floatArrayOf(0.06f, 0.09f, 0.12f, 0.15f)[subtitlePosition]
     val subtitleTextColor get() = if (subtitleColor == 1) Color.YELLOW else Color.WHITE
     val subtitleBoxColor get() = when (subtitleBackground) {
         0 -> Color.BLACK

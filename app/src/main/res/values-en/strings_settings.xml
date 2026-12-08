@@ -49,6 +49,8 @@
     <string name="settings_subtitle_size_help">Judge it from the sofa: the sample below is the real size, in the real place.</string>
     <string name="settings_subtitle_color_help">Yellow reads better over bright scenes.</string>
     <string name="settings_subtitle_background_help">Translucent keeps text readable while covering less of the picture.</string>
+    <string name="settings_subtitle_position">Position</string>
+    <string name="settings_subtitle_position_help">Raise subtitles if your TV cuts off the bottom of the picture, or they land on text in the film itself.</string>
 
     <string name="settings_language_help">The language of menus and names. The app reopens in it.</string>
     <string name="settings_image_cache">Image cache</string>

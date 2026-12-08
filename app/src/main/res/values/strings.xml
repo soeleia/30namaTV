@@ -129,6 +129,13 @@
         <item>نیمه‌شفاف</item>
         <item>بدون پس‌زمینه</item>
     </string-array>
+    <!-- Settings' page only (the player's own menu doesn't move subtitles): lowest to highest, 1 the standard spot. -->
+    <string-array name="subtitle_positions">
+        <item>پایین‌تر</item>
+        <item>معمولی</item>
+        <item>بالاتر</item>
+        <item>خیلی بالاتر</item>
+    </string-array>
     <string name="quality">کیفیت</string>
     <string name="auto">خودکار</string>
     <string name="audio_channels">کانال صدا</string>
