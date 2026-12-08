@@ -132,6 +132,7 @@
     <string name="episodes">Episodes</string>
     <string name="next_episode">Next episode</string>
     <string name="next_episode_in">Next episode in %1$s</string>
+    <string name="player_quality_cap">This TV plays up to %1$s</string>
     <string name="skip_intro">Skip intro</string>
 
     <string name="no_internet">Connection to the server was lost.</string>

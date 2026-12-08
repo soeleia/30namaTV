@@ -27,6 +27,7 @@ import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -208,9 +209,13 @@ class DetailsActivity : TvActivity() {
         if (episodesAsk?.isActive != true) episodesAsk = lifecycleScope.launch { loadEpisodes() }
     }
 
-    /** The CDN dialled for [file], the one Play opens, and the disk cache opened, so the player finds both waiting (Buffering.warm). */
+    /**
+     * The CDN dialled for [file], the one Play opens, and the disk cache opened, so the player finds both waiting
+     * (Buffering.warm); and the TV's decoders read, which the player waits on before its first quality (Decoders).
+     */
     private fun warm(file: JSONObject?) {
         val url = file?.let(EpisodeFrames::lowest) ?: return
+        lifecycleScope.launch(Dispatchers.Default) { Decoders.maxHeight }
         warming?.cancel()
         warming = lifecycleScope.launch { Buffering.warm(applicationContext, url) }
     }

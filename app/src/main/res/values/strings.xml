@@ -146,6 +146,9 @@
     <!-- The pill over the last ten seconds before autoplay plays the next episode; %s is the seconds
          left, in Persian digits. "ثانیه" says what the number is: bare beside «فصل ۱، قسمت ۲» it read as an episode. -->
     <string name="next_episode_in">قسمت بعد تا %1$s ثانیه</string>
+    <!-- Under a quality taller than this TV's decoder takes, in the player's quality list; %s is the
+         tallest it takes («۱۰۸۰p»). -->
+    <string name="player_quality_cap">این تلویزیون تا %1$s پخش می‌کند</string>
     <string name="skip_intro">رد تیتراژ</string>
 
     <string name="no_internet">ارتباط با سرور برقرار نشد.</string>

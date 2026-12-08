@@ -138,14 +138,19 @@ object Settings {
      * Which of a title's qualities ([labels], as the stream API names them) to start in for [wanted]:
      * that very label, else the best one not above its height (a title without 1080p starts at
      * 720p), else the lowest. "Auto", or a wish with no height in it, takes the title's Auto.
+     * None taller than [cap] (Decoders.maxHeight, the tallest this TV decodes) while one isn't: a
+     * 1080p wish on a 720p TV starts at 720p, where 1080p played until it failed. With every one
+     * taller, the cap is as good as none. Auto is left to HLS, which skips what the TV can't take.
      */
-    fun pickQuality(labels: List<String?>, wanted: String = quality): Int {
-        labels.indexOf(wanted).takeIf { it >= 0 }?.let { return it }
+    fun pickQuality(labels: List<String?>, wanted: String = quality, cap: Int? = null): Int {
+        val heights = labels.withIndex().mapNotNull { (i, label) -> height(label)?.let { i to it } }
+        val playable = heights.filter { cap == null || it.second <= cap }.ifEmpty { heights }
+        labels.indexOf(wanted).takeIf { i -> i >= 0 && (height(wanted) == null || playable.any { it.first == i }) }?.let { return it }
         val auto = labels.indexOfFirst { it == null || it == "Auto" }.coerceAtLeast(0)
         val most = height(wanted) ?: return auto
-        val heights = labels.withIndex().mapNotNull { (i, label) -> height(label)?.let { i to it } }
-        return (heights.filter { it.second <= most }.maxByOrNull { it.second } ?: heights.minByOrNull { it.second })?.first ?: auto
+        return (playable.filter { it.second <= most }.maxByOrNull { it.second } ?: playable.minByOrNull { it.second })?.first ?: auto
     }
 
-    private fun height(label: String?) = label?.let { Regex("\\d{3,4}").find(it)?.value?.toInt() }
+    /** A quality label's height ("1080p", "1080p HQ": 1080); null for Auto and any label without one. */
+    fun height(label: String?) = label?.let { Regex("\\d{3,4}").find(it)?.value?.toInt() }
 }

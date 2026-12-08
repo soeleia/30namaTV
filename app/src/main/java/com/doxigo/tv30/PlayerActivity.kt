@@ -72,6 +72,7 @@ import coil3.request.ImageRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
@@ -477,6 +478,8 @@ class PlayerFragment : VideoSupportFragment() {
         postId = args.getIntExtra("id", 0)
         facts = args.getStringExtra("title")?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
         val free = args.getBooleanExtra("free", false)
+        // How tall a picture this TV decodes, for pickQuality: read off the main thread while the answer comes.
+        val decoders = lifecycleScope.async(Dispatchers.Default) { Decoders.maxHeight }
         // The title page's own answer, when it has just had one (Api.keepStream); else asked for here.
         // Back while it loads cancels this: not a failure to tell the next page of (parting).
         val kept = Api.takeStream(postId, free)
@@ -523,6 +526,7 @@ class PlayerFragment : VideoSupportFragment() {
             // step on the way.
             seekProvider = PlaybackSeekDataProvider()
         }
+        decoders.await()
         progressBarManager.hide()
         play(files[index], at * 1000)
         showPoster(context, facts.poster)
@@ -595,8 +599,9 @@ class PlayerFragment : VideoSupportFragment() {
     /** A file's qualities: each a label, and a playlist per audio variant. */
     private fun qualities(f: JSONObject) = (f.obj("file")?.opt("m3u8") as? org.json.JSONArray).objects()
 
-    /** Among [qualities]' own labels, the one the panel picked for this viewing, else Settings'. */
-    private fun pickQuality(qualities: List<JSONObject>) = Settings.pickQuality(qualities.map { it.str("label") }, chosenQuality ?: Settings.quality)
+    /** Among [qualities]' own labels, the one the panel picked for this viewing, else Settings', none taller than this TV decodes. */
+    private fun pickQuality(qualities: List<JSONObject>) =
+        Settings.pickQuality(qualities.map { it.str("label") }, chosenQuality ?: Settings.quality, Decoders.maxHeight)
 
     /** [f]'s playlist in quality [q] and the audio picked; the file's own when it lists no qualities. */
     private fun playlist(f: JSONObject, q: JSONObject?) = q?.str(chosenAudio ?: Settings.audio) ?: q?.str("default") ?: f.str("file", "m3u8")
@@ -1380,11 +1385,18 @@ class PlayerFragment : VideoSupportFragment() {
         return finds.picked ?: prefs.getString("subtitle", "fa").takeIf { it in languages } ?: "off"
     }
 
-    /** Quality beside speed: HQ lands on the quality, the gauge on the speed. */
+    /**
+     * Quality beside speed: HQ lands on the quality, the gauge on the speed. A quality taller than
+     * this TV decodes (Decoders), while one under it is listed, says so on its row and stays put on
+     * OK, the check where it was: pickQuality never starts there either.
+     */
     private fun qualityAndSpeed(onSpeed: Boolean): Page {
+        val cap = Decoders.maxHeight?.takeIf { cap -> qualities.any { (Settings.height(it.str("label")) ?: Int.MAX_VALUE) <= cap } }
         val video = listOf(Group(getString(R.string.quality), qualities.mapIndexed { i, q ->
             val label = q.str("label")
-            Choice(if (label == null || label == "Auto") getString(R.string.auto) else label, i == quality) { applyQuality(label) }
+            val name = if (label == null || label == "Auto") getString(R.string.auto) else label
+            if (cap != null && (Settings.height(label) ?: 0) > cap) Choice(name, i == quality, getString(R.string.player_quality_cap, "${cap}p".localDigits())) { panel.refresh() }
+            else Choice(name, i == quality) { applyQuality(label) }
         })).takeIf { qualities.size > 1 }
         val names = resources.getStringArray(R.array.player_speeds)
         val now = player.playbackParameters.speed
