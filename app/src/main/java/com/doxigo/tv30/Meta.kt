@@ -98,27 +98,28 @@ fun JSONObject.rating(context: Context, bare: Boolean = false): CharSequence? =
 /**
  * Every score the title has, for its own page: the one [rating] picks in its source's badge, the
  * rest as quiet words, so a single mark leads the line instead of three coloured ones competing.
- * The critics' follow, each its site's glyph in the line's grey: Rotten Tomatoes' share, «۹۴٪», and
- * Metacritic's score out of 100, «۷۵».
+ * The critics' follow, each beside its site's own logo in its own colours: Rotten Tomatoes' share,
+ * «۹۴٪», and Metacritic's score out of 100, «۷۵».
  */
 private fun JSONObject.scores(context: Context, critics: Boolean): List<CharSequence> {
     var quiet = false
     return listOf<(Boolean) -> CharSequence?>({ imdbScore(context, it) }, { fanScore(context, it) })
         .mapNotNull { score -> score(quiet)?.also { quiet = true } } +
         if (critics) listOfNotNull(
-            critics(context, R.string.score_rotten_tomatoes, R.drawable.meta_tomato, "rottentomatoes", "%"),
+            critics(context, R.string.score_rotten_tomatoes, R.drawable.meta_tomato, "rottentomatoes", "%", rotten = R.drawable.meta_splat),
             critics(context, R.string.score_metacritic, R.drawable.meta_metacritic, "metacritic", ""),
         ) else emptyList()
 }
 
 /**
  * A critics' score out of 100 beside its site's [glyph], in the line's digits (Persian's percent is
- * its own «٪»). The glyph stands in for the site's [name] in the UI's language, which TalkBack reads
- * and which sets the mark first in either reading order.
+ * its own «٪»); under 60 beside [rotten], as Rotten Tomatoes trades its tomato for its splat there.
+ * The glyph stands in for the site's [name] in the UI's language, which TalkBack reads and which sets
+ * the mark first in either reading order.
  */
-private fun JSONObject.critics(context: Context, name: Int, glyph: Int, source: String, unit: String): CharSequence? = score(source)?.let {
-    val number = "${it.roundToInt()}$unit".let { n -> if (Api.language == "fa") n.persianDigits().replace('%', '٪') else n }
-    SpannableStringBuilder().append(context.getString(name), Glyph(context, glyph), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+private fun JSONObject.critics(context: Context, name: Int, glyph: Int, source: String, unit: String, rotten: Int = glyph): CharSequence? = score(source)?.roundToInt()?.let {
+    val number = "$it$unit".let { n -> if (Api.language == "fa") n.persianDigits().replace('%', '٪') else n }
+    SpannableStringBuilder().append(context.getString(name), Glyph(context, if (it < 60) rotten else glyph), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         .append(" ", Gap(0.3f), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE).append(number)
 }
 
@@ -374,13 +375,14 @@ private class Gap(private val em: Float) : ReplacementSpan() {
 }
 
 /**
- * A glyph in the line's own ink, where-from's globe (meta_globe.xml) or a critics' mark (meta_tomato,
- * meta_metacritic), drawn 1 em square so its 1.8/24 stroke is the text's own stem, and centred on
- * [Digits]' middle as the chips are: an ImageSpan would sit it on the baseline, low beside Persian.
- * It takes 0.8 em of the line, the globe's circle's 0.74 and a hair: the drawable's margin
- * overhangs, so the space either side is the line's [Gap]s. The text it stands for is what TalkBack reads.
+ * A glyph on the line, where-from's globe (meta_globe.xml) in the line's own ink or a critics' logo
+ * (meta_tomato, meta_splat, meta_metacritic) in its own colours, drawn 1 em square so the globe's
+ * 1.8/24 stroke is the text's own stem, and centred on [Digits]' middle as the chips are: an ImageSpan
+ * would sit it on the baseline, low beside Persian. It takes 0.8 em of the line, the globe's circle's
+ * 0.74 and a hair, a logo's whole width: the drawable's margin overhangs, so the space either side is
+ * the line's [Gap]s. The text it stands for is what TalkBack reads.
  */
-/** [color]: a ReplacementSpan is handed only the metric spans' paint, so a tint set around it never reaches it. */
+/** [color]: the globe's ink, as a ReplacementSpan is handed only the metric spans' paint and a tint set around it never reaches it. None leaves a logo as it is drawn. */
 private class Glyph(context: Context, @DrawableRes id: Int, private val color: Int? = null) : ReplacementSpan() {
     private val icon = ContextCompat.getDrawable(context, id)!!.mutate()
     private val digits = Digits(context)
@@ -395,7 +397,7 @@ private class Glyph(context: Context, @DrawableRes id: Int, private val color: I
         val left = (x + (getSize(paint, text, start, end, null) - size) / 2f).roundToInt()
         val upper = (y + digits.middle(paint.textSize) - size / 2f).roundToInt()
         icon.setBounds(left, upper, left + size, upper + size)
-        icon.setTint(color ?: paint.color)
+        color?.let(icon::setTint)
         icon.draw(canvas)
     }
 }
