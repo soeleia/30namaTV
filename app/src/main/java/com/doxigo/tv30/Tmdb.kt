@@ -91,6 +91,16 @@ object Tmdb {
         }
     }
 
+    /**
+     * TMDB's record of the person with IMDb id [imdb] ("nm1172478"), their `birthday`, `deathday`
+     * and `place_of_birth` among it: two calls, as `find` names only their TMDB id. Null when TMDB
+     * doesn't know them.
+     */
+    suspend fun person(imdb: String): JSONObject? {
+        val id = get("find/$imdb?external_source=imdb_id").optJSONArray("person_results").objects().firstOrNull()?.optInt("id") ?: return null
+        return get("person/$id")
+    }
+
     private val entries = Mutex()
     private var last: Pair<String, JSONObject?>? = null
 

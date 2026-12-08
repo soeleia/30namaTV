@@ -26,6 +26,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * One person from a title page, in home's frame: their portrait and name where the billboard's
@@ -52,6 +57,10 @@ class PersonActivity : TvActivity() {
     private var waiting: Card? = null
     /** Rows scrolled above the focused one fade out instead of sliding under the header, as on home. */
     private val past = PastRows { rowsFragment.verticalGridView }
+    /** How many titles 30nama streams with them, once its first page says. */
+    private var count: CharSequence? = null
+    /** Their birth, and death, once TMDB says ([lifeFacts]). */
+    private var life = emptyList<String>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,7 +94,7 @@ class PersonActivity : TvActivity() {
             outlineProvider = OVAL
             clipToOutline = true
         }
-        showMeta(null)
+        showMeta()
         rise(listOf(portrait, nameView, findViewById(R.id.person_meta)))
 
         sort = findViewById(R.id.person_sort)
@@ -107,6 +116,21 @@ class PersonActivity : TvActivity() {
         }
         progress.setRootView(root)
         load()
+        loadLife()
+    }
+
+    /**
+     * Their birth (and death) from TMDB, asked beside 30nama's first page rather than before it:
+     * the meta line takes them whenever they land, one line still. Without a key, or with TMDB out
+     * of reach, the line stays as it was.
+     */
+    private fun loadLife() {
+        val imdb = intent.getStringExtra("imdb") ?: return
+        lifecycleScope.launch {
+            val person = runCatching { Tmdb.person(imdb) }.getOrNull() ?: return@launch
+            life = lifeFacts(person.str("birthday"), person.str("deathday"), person.str("place_of_birth"), Api.language, { getString(it) })
+            showMeta()
+        }
     }
 
     /**
@@ -149,7 +173,8 @@ class PersonActivity : TvActivity() {
     private fun arrive(total: Int) {
         progress.hide()
         if (titles.isEmpty()) return showNote(null)
-        showMeta(resources.getQuantityString(R.plurals.person_titles, total, total))
+        count = resources.getQuantityString(R.plurals.person_titles, total, total)
+        showMeta()
         val known = titles.sortedByDescending { it.source?.votes ?: 0 }
         known.firstOrNull { it.backdrop != null }?.let(::stage)
         val more = mutableListOf<View>()
@@ -176,9 +201,10 @@ class PersonActivity : TvActivity() {
         return latin(this, spanned, R.font.inter_medium)
     }
 
-    /** Their part in white, then how many titles 30nama streams with them once the first page says. */
-    private fun showMeta(count: CharSequence?) {
-        findViewById<TextView>(R.id.person_meta).text = metaLine(this, part to R.color.text, count to null)
+    /** Their part in white, then how many titles 30nama streams with them and their life, as each lands. */
+    private fun showMeta() {
+        val parts = listOf<Pair<CharSequence?, Int?>>(part to R.color.text, count to null) + life.map { it to null }
+        findViewById<TextView>(R.id.person_meta).text = metaLine(this, *parts.toTypedArray())
     }
 
     /** Films, then series, each in the order chosen; a page landing later joins them in place. */
@@ -290,3 +316,42 @@ private val JSONObject.isSeries get() =
     obj("options")?.optBoolean("is_series") == true || str("options", "title_type").let { it == "series" || it == "miniseries" }
 
 private val JSONObject.votes get() = obj("score", "imdb")?.optInt("votes") ?: 0
+
+/**
+ * Their life as facts for the meta line, from TMDB's "1962-07-03" dates: «۶۴ ساله», «زادهٔ ۳ ژوئیهٔ
+ * ۱۹۶۲ در Syracuse, New York, USA»; once they've died "1931 – 30 September 1955", "Died at 24".
+ * Gregorian in both languages, the months as Java names them in Persian. While they live the age
+ * leads, so a place too long for the line is what its ellipsis takes. No birthday, or a death it
+ * can't read, says nothing rather than an age they never reached. [text] is getString.
+ */
+internal fun lifeFacts(
+    birthday: String?, deathday: String?, place: String?, language: String, text: (Int) -> String,
+    today: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+): List<String> {
+    val born = ymd(birthday) ?: return emptyList()
+    val died = if (deathday == null) null else ymd(deathday) ?: return emptyList()
+    val to = died ?: ymd(today) ?: return emptyList()
+    val age = to[0] - born[0] - if (to[1] * 100 + to[2] < born[1] * 100 + born[2]) 1 else 0
+    if (age < 0) return emptyList()
+    val fa = language == "fa"
+    fun String.local() = if (fa) persianDigits() else this
+    fun day(date: List<Int>): String {
+        val utc = TimeZone.getTimeZone("UTC")
+        val at = GregorianCalendar(utc).apply { clear(); set(date[0], date[1] - 1, date[2]) }.time
+        return SimpleDateFormat("d MMMM y", if (fa) Locale.forLanguageTag("fa") else Locale.ENGLISH)
+            .apply { calendar = GregorianCalendar(utc) }.format(at).local()
+    }
+    if (died != null) return listOf("${born[0]}".local() + " – " + day(died), text(R.string.person_died_at).format("$age".local()))
+    // TMDB's English place between marks of the line's direction, as fence sets a part apart (marks,
+    // not isolates, for fence's reason): in Persian a bare Latin run takes any digits after it into
+    // its own left-to-right run, wherever the line puts the place.
+    val mark = if (fa) "\u200F" else "\u200E"
+    val birth = place?.trim()?.takeIf { it.isNotEmpty() }?.let { text(R.string.person_born_in).format(day(born), mark + it + mark) }
+        ?: text(R.string.person_born).format(day(born))
+    return listOf(text(R.string.person_age).format("$age".local()), birth)
+}
+
+/** "1962-07-03" as [1962, 7, 3]; null for anything else. */
+private fun ymd(date: String?): List<Int>? =
+    date?.let { Regex("(\\d{4})-(\\d{2})-(\\d{2})").matchEntire(it.trim()) }?.groupValues?.drop(1)?.map(String::toInt)
+        ?.takeIf { it[1] in 1..12 && it[2] in 1..31 }

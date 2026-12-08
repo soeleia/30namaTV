@@ -11,6 +11,13 @@
     </plurals>
     <!-- %s: their best-known titles by name, «Slow Horses، MobLand، Backdraft». -->
     <string name="person_known_for">شناخته‌شده برای %s</string>
+    <!-- Their life on the meta line, from TMDB (lifeFacts). %s: a Gregorian date, «۳ ژوئیهٔ ۱۹۶۲»;
+         %2$s: the place, in English. -->
+    <string name="person_born">زادهٔ %s</string>
+    <string name="person_born_in">زادهٔ %1$s در %2$s</string>
+    <!-- %s: their age in Persian digits, «۶۴ ساله»; then the age they died at. -->
+    <string name="person_age">%s ساله</string>
+    <string name="person_died_at">درگذشته در %s سالگی</string>
     <!-- The sort pair beside «مرتبط‌ترین» (sort_relevant). -->
     <string name="person_sort_newest">جدیدترین</string>
     <string name="person_empty">هنوز عنوانی از او در ۳۰نما نیست</string>
