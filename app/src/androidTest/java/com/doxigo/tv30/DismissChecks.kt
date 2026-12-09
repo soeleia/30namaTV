@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -46,7 +45,8 @@ object DismissChecks {
                 "menu" -> """{"categories":[]}"""
                 "user_list" -> """{"posts":[]}"""
                 "continue_watching" -> {
-                    listed++
+                    // The first answer lands after the catalogue's, above the row the remote arrived on.
+                    if (listed++ == 0) Thread.sleep(1_000)
                     """{"posts":[$kept,$removed]}"""
                 }
                 else -> "{}"
@@ -75,15 +75,13 @@ object DismissChecks {
                 val found = host.supportFragmentManager.findFragmentById(R.id.browse_host) as? HomeFragment ?: return@await false
                 (titles(found) == listOf("Kept on", "Taken off")).also { if (it) home = found }
             }
-            // With no hero the remote arrives on the first row; up to it, if the row landed above the remote instead.
+            // With no hero the remote arrives on the first row, and Continue Watching landing above it
+            // takes it there: no key is pressed, as Up from a row above which none was laid out went nowhere.
             val hint = host.getString(R.string.continue_hint)
             fun notice() = texts(host.window.decorView).firstOrNull { it.text.toString() == hint }
-            if (runCatching { await("", 1_500) { notice()?.alpha == 1f } }.isFailure) {
-                sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
-                await("Resting on Continue Watching did not say held OK takes a title off it", detail = {
-                    "notice alpha ${notice()?.alpha}, said=${hints.getBoolean("held_ok_said", false)}, fast=${Motion.fast}, rows ${titles(home)}, focus on ${host.currentFocus}"
-                }) { notice()?.alpha == 1f }
-            }
+            await("Resting on Continue Watching did not say held OK takes a title off it", detail = {
+                "notice alpha ${notice()?.alpha}, said=${hints.getBoolean("held_ok_said", false)}, fast=${Motion.fast}, rows ${titles(home)}, focus on ${host.currentFocus}"
+            }) { notice()?.alpha == 1f }
             check(hints.getBoolean("held_ok_said", false)) { "Held OK was said without being remembered" }
             await("The notice about held OK stayed up") { notice()?.alpha == 0f }
             runOnMainSync {

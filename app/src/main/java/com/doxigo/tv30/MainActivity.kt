@@ -17,6 +17,7 @@ import androidx.annotation.StringRes
 import androidx.leanback.app.BrowseSupportFragment
 import androidx.leanback.app.RowsSupportFragment
 import androidx.leanback.widget.ArrayObjectAdapter
+import androidx.leanback.widget.BaseGridView
 import androidx.leanback.widget.DiffCallback
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
@@ -140,10 +141,12 @@ class MainActivity : TvActivity() {
         super.onDestroy()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        (supportFragmentManager.backStackEntryCount == 0 &&
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) home?.pressed = true
+        return (supportFragmentManager.backStackEntryCount == 0 &&
             (home?.noticeBack(event) == true || rail?.openOnBack(event) == true || home?.upToHero(event) == true)) ||
             super.dispatchKeyEvent(event)
+    }
 
     companion object {
         const val EXTRA_GUEST = "guest"
@@ -182,6 +185,8 @@ class HomeFragment : BrowseSupportFragment() {
     /** A downloaded release, in the top end corner above the hero (UpdateNotice). */
     private var notice: UpdateNotice? = null
     private var loaded = false
+    /** The remote has been pressed on home: until then it rests where home put it, which [keepFirstRow] keeps. */
+    var pressed = false
     /** The rows came in while the rail had another section up, home's view gone: they rise when it is back. */
     private var riseOnView = false
     /** Why home failed, when it failed before its view was made (a warm start answers that fast): the note shows once it is. */
@@ -653,9 +658,25 @@ class HomeFragment : BrowseSupportFragment() {
         keepFirstRow()
     }
 
-    /** A late row landing first must not take the selection: the hero keeps the first row under it. */
+    /**
+     * A late row landing first must not take the selection: the hero keeps the first row under it.
+     * So does the remote not yet pressed, with no hero, where rise put it on the first row's first
+     * poster: Continue Watching answering after the catalogue went in above it, home opened on
+     * Movies with Continue Watching out of sight, and where that row was never laid out Up didn't
+     * reach it either (the dismiss and episodes checks on CI's emulator). The grid counts a row just
+     * added only once it has laid it out; until then the remote's row is still 0 to it, and selecting
+     * 0 did nothing, the hero's case included.
+     */
     private fun keepFirstRow() {
-        if (hero?.active == true) setSelectedPosition(0, false)
+        if (hero?.active != true && pressed) return
+        val grid = rowsGrid
+        if (grid == null || !grid.hasPendingAdapterUpdates()) return setSelectedPosition(0, false)
+        grid.addOnLayoutCompletedListener(object : BaseGridView.OnLayoutCompletedListener {
+            override fun onLayoutCompleted(state: RecyclerView.State) {
+                grid.removeOnLayoutCompletedListener(this)
+                if (hero?.active == true || !pressed) setSelectedPosition(0, false)
+            }
+        })
     }
 
     /** The watchlist's latest additions. Guests get no row; a failed fetch keeps what is there. */
