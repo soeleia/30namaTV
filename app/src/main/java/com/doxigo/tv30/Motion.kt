@@ -89,11 +89,14 @@ fun View.settle() {
     foreground?.jumpToCurrentState()
 }
 
-/** Shows a view with a short rise and fade, or sinks and fades it, then GONE. */
+/**
+ * Shows a view with a short rise and fade, or sinks and fades it, then GONE. Showing always sets
+ * out for shown, even on a view that reads as up: a sink begun this frame still reads alpha 1, and
+ * left to run, its end took the view away, and the remote with it, from under a show that came after.
+ */
 fun View.reveal(show: Boolean) {
     val rise = Motion.travel(12 * resources.displayMetrics.density)
     if (show) {
-        if (visibility == View.VISIBLE && alpha == 1f) return
         if (visibility != View.VISIBLE) {
             alpha = 0f
             translationY = rise

@@ -344,11 +344,14 @@ class HomeFragment : BrowseSupportFragment() {
             // only then take the remote (see [rise]). Leanback hands the empty rows the focus on
             // onStart, the first row to lay out passed it to its first poster, and the hero, up by
             // then, gave the billboard to the rows until rise won it back; where the window refused the
-            // hero's button (touch mode) nothing did, and home opened on that poster.
+            // hero's button (touch mode) nothing did, and home opened on that poster. Leanback's frame
+            // around them is closed too: the window's first focus, with nothing else to take it, went
+            // to the frame, which the hero reads as the rows, and it gave them the billboard.
             if (!loaded) {
                 dock.alpha = 0f
                 dock.translationY = Motion.travel(16 * resources.displayMetrics.density)
                 dock.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                browse.isFocusable = false
             }
         }
         val scope = viewLifecycleOwner.lifecycleScope
@@ -565,10 +568,12 @@ class HomeFragment : BrowseSupportFragment() {
         if (riseOnView) return
         setSelectedPosition(0, false)
         val dock = view?.findViewById<ViewGroup>(androidx.leanback.R.id.browse_container_dock)
+        val frame = view?.findViewById<View>(androidx.leanback.R.id.browse_frame)
         view?.post {
             // Open to the remote and given it in one go: no layout between can hand it to a poster.
             dock?.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS // Leanback's own
             if (hero?.focus() != true) mainFragment?.view?.requestFocus()
+            frame?.isFocusable = true // Leanback's own, and last: with nothing focused, the window hands the remote to whatever becomes focusable
         }
         dock?.animate()?.alpha(1f)?.translationY(0f)?.setStartDelay(0)?.setInterpolator(Motion.emph)?.setDuration(Motion.PAGE)?.start()
         hero?.arrive(0)
