@@ -29,16 +29,19 @@ import androidx.leanback.widget.SinglePresenterSelector
 import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.RecyclerView
 import coil3.imageLoader
 import coil3.request.Disposable
 import coil3.request.ImageRequest
 import coil3.size.Scale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -95,8 +98,10 @@ class MainActivity : TvActivity() {
         // The first home of the process opens on the intro, which plays while home loads.
         if (!Intro.shown) {
             Intro.shown = true
-            intro = Intro(this)
-            introAt = SystemClock.elapsedRealtime()
+            if (!HomeOptions(this).instant) {
+                intro = Intro(this)
+                introAt = SystemClock.elapsedRealtime()
+            }
         }
     }
 
@@ -122,9 +127,6 @@ class MainActivity : TvActivity() {
     fun jumpTo(row: Int) {
         home?.jumpTo(row)
     }
-
-    /** A list toggled from a quick-actions sheet over home (Sheets.kt), which never stops it. */
-    fun listsChanged() = home?.listsChanged()
 
     /** Home has something to focus, its rows or the note in their place: the rail can take the remote, and the intro leaves. */
     fun homeReady() {
@@ -170,7 +172,10 @@ class MainActivity : TvActivity() {
 
 class HomeFragment : BrowseSupportFragment() {
     private val rows = ArrayObjectAdapter(CardRowPresenter())
-    private val rowsByKey = sortedMapOf<Int, ListRow>()
+    private val rowsByKey = mutableMapOf<Int, ListRow>()
+    private val options by lazy { HomeOptions(requireContext()) }
+    private var firstRow = TOP
+    private var savingData = Settings.saveData
     private val posters = PosterPresenter(108, 162)
     private val tiles = SinglePresenterSelector(TilePresenter(208, 117))
     private val lists = SinglePresenterSelector(ListsPresenter())
@@ -213,10 +218,12 @@ class HomeFragment : BrowseSupportFragment() {
     private var loadedAt = 0L
     private var freshness: Job? = null
     /** Library.changes as the My List row was fetched: it is fetched again only after a toggle. */
-    private var watchlistAt = -1
+    private var watchlistAt = Library.changes
+    private val session = Api.sessionId
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        firstRow = options.firstRow
         // The activity's rail carries the brand, search and the sections, so Leanback's own
         // title bar and section list stay off.
         headersState = HEADERS_DISABLED
@@ -227,6 +234,15 @@ class HomeFragment : BrowseSupportFragment() {
             fadePast()
         }
         load()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Library.revision.collectLatest { revision ->
+                    if (Api.loggedIn && Api.sessionId == session && revision != watchlistAt && (!loaded || !stale)) {
+                        loadWatchlist()
+                    }
+                }
+            }
+        }
     }
 
     /** The billboard follows focus, but not through a held D-pad: rewriting it per card would make the row stutter. */
@@ -321,9 +337,16 @@ class HomeFragment : BrowseSupportFragment() {
             setSelectedPosition(0, false)
             return
         }
-        val row = rowsByKey[key] ?: rowsByKey.values.firstOrNull() ?: return
+        val row = rowsByKey[key] ?: rowsByKey.minByOrNull { rank(it.key) }?.value ?: return
+        openRows()
         setSelectedPosition(rows.indexOf(row), true)
         mainFragment?.view?.requestFocus()
+    }
+
+    private fun openRows() {
+        val root = view ?: return
+        root.findViewById<ViewGroup>(androidx.leanback.R.id.browse_container_dock)?.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        root.findViewById<View>(androidx.leanback.R.id.browse_frame)?.isFocusable = true
     }
 
     /**
@@ -345,23 +368,24 @@ class HomeFragment : BrowseSupportFragment() {
         root.addView(browse)
         browse.findViewById<ViewGroup>(androidx.leanback.R.id.browse_container_dock)?.let { dock ->
             (dock.layoutParams as ViewGroup.MarginLayoutParams).topMargin = resources.getDimensionPixelSize(R.dimen.billboard_height)
-            // The rows arrive together after the parallel load; they rise in once, at launch, and
-            // only then take the remote (see [rise]). Leanback hands the empty rows the focus on
-            // onStart, the first row to lay out passed it to its first poster, and the hero, up by
-            // then, gave the billboard to the rows until rise won it back; where the window refused the
-            // hero's button (touch mode) nothing did, and home opened on that poster. Leanback's frame
-            // around them is closed too: the window's first focus, with nothing else to take it, went
-            // to the frame, which the hero reads as the rows, and it gave them the billboard.
+            // Leanback returns browse_dummy. Its child browse_frame can take focus even
+            // while its dock blocks descendants, which would hide the featured title.
             if (!loaded) {
                 dock.alpha = 0f
                 dock.translationY = Motion.travel(16 * resources.displayMetrics.density)
                 dock.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                browse.isFocusable = false
+                browse.findViewById<View>(androidx.leanback.R.id.browse_frame).isFocusable = false
             }
         }
         val scope = viewLifecycleOwner.lifecycleScope
         hero = PromoHero(root, scope, Billboard(root, scope), browse).apply {
             onUp = { notice?.focus() }
+            onDown = {
+                if (rowsByKey.isNotEmpty()) {
+                    openRows()
+                    browse.requestFocus()
+                }
+            }
             if (!hints(root.context).getBoolean(HELD_OK, false)) onRows = {
                 root.removeCallbacks(hint)
                 root.postDelayed(hint, REST)
@@ -441,17 +465,35 @@ class HomeFragment : BrowseSupportFragment() {
     override fun onStart() {
         val onHero = hero?.active == true
         super.onStart()
+        if (savingData != Settings.saveData) {
+            savingData = Settings.saveData
+            rowsGrid?.let { grid ->
+                grid.prefetchAttachedRows()
+                for (i in 0 until grid.childCount) {
+                    grid.getChildAt(i)?.findViewById<BaseGridView>(androidx.leanback.R.id.row_content)?.prefetchAttachedRows()
+                }
+            }
+            if (savingData) {
+                nearing?.cancel()
+                nearby.values.forEach { it.dispose() }
+                nearby = emptyMap()
+            }
+        }
+        if (firstRow != options.firstRow) {
+            firstRow = options.firstRow
+            rowsByKey.entries.sortedBy { rank(it.key) }.forEachIndexed { index, (_, row) ->
+                val old = rows.indexOf(row)
+                if (old != index) rows.move(old, index)
+            }
+            focusedRow = -1
+            keepFirstRow()
+        }
         // Leanback hands the rows the remote on every start; back from the title page or the player, it returns to the hero.
         if (onHero) hero?.focus()
         // The note in the rows' place asks again on its own, as the title page's does.
         if (view?.findViewById<View>(R.id.home_note) != null) return retry()
         if (!loaded) return
-        // Back from the player: progress moved, and the continue row with it; back from a title
-        // page whose toggle changed the watchlist, My List too. A stale home reloads them with the rest.
-        if (Api.loggedIn && !stale) {
-            lifecycleScope.launch { loadContinueWatching() }
-            listsChanged()
-        }
+        if (Api.loggedIn && !stale) lifecycleScope.launch { loadContinueWatching() }
         if (!stale && Tmdb.key != trendingKey) lifecycleScope.launch { loadTrending() }
         keepFresh()
     }
@@ -536,11 +578,7 @@ class HomeFragment : BrowseSupportFragment() {
             if (Api.loggedIn) {
                 launch { loadUser(); showLists() }
                 launch { runCatching { Library.load() } }
-                launch {
-                    val loaded = loadContinueWatching()
-                    keepFirstRow()
-                    if (loaded) lookForEpisodes()
-                }
+                launch { if (loadContinueWatching()) lookForEpisodes() }
                 launch { loadWatchlist() }
             }
             home.await().onSuccess { keep(HomeCache.HOME, it); showHome(it) }.onFailure {
@@ -573,12 +611,14 @@ class HomeFragment : BrowseSupportFragment() {
         if (riseOnView) return
         setSelectedPosition(0, false)
         val dock = view?.findViewById<ViewGroup>(androidx.leanback.R.id.browse_container_dock)
-        val frame = view?.findViewById<View>(androidx.leanback.R.id.browse_frame)
-        view?.post {
-            // Open to the remote and given it in one go: no layout between can hand it to a poster.
-            dock?.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS // Leanback's own
-            if (hero?.focus() != true) mainFragment?.view?.requestFocus()
-            frame?.isFocusable = true // Leanback's own, and last: with nothing focused, the window hands the remote to whatever becomes focusable
+        val root = view
+        root?.post {
+            // Leanback can request focus again during a later layout. Keep the rows closed
+            // until Down or an explicit rail jump when home starts on a featured title.
+            if (view === root && hero?.focus() != true) {
+                openRows()
+                mainFragment?.view?.requestFocus()
+            }
         }
         dock?.animate()?.alpha(1f)?.translationY(0f)?.setStartDelay(0)?.setInterpolator(Motion.emph)?.setDuration(Motion.PAGE)?.start()
         hero?.arrive(0)
@@ -592,9 +632,12 @@ class HomeFragment : BrowseSupportFragment() {
 
     /** A fresh answer home is drawn from, kept for the next launch. Written in order, off the main thread. */
     private fun keep(part: String, json: Any) {
+        if (session != Api.sessionId) return
         val dir = context?.filesDir?.resolve(KEPT) ?: return
         val key = keptKey() ?: return
-        Api.scope.launch(keeping) { HomeCache.write(dir, key, part, json.toString()) }
+        Api.scope.launch(keeping) {
+            if (session == Api.sessionId) HomeCache.write(dir, key, part, json.toString())
+        }
     }
 
     /**
@@ -610,6 +653,7 @@ class HomeFragment : BrowseSupportFragment() {
                 HomeCache.read(dir, key, part)?.let { runCatching { JSONTokener(it).nextValue() }.getOrNull() }
             }
         }
+        if (session != Api.sessionId) return false
         showHome(home as? JSONObject ?: return false)
         (menu as? JSONObject)?.let(::showMenu)
         if (Api.loggedIn) {
@@ -655,7 +699,6 @@ class HomeFragment : BrowseSupportFragment() {
         val context = context ?: return
         if (titles.isEmpty()) return
         setRow(TRENDING, R.string.trending_week, titles.map { t -> t.toCard(context) { context.openDetails(t) } })
-        keepFirstRow()
     }
 
     /**
@@ -680,31 +723,28 @@ class HomeFragment : BrowseSupportFragment() {
     }
 
     /** The watchlist's latest additions. Guests get no row; a failed fetch keeps what is there. */
-    /** My List again, if a toggle changed it since it was fetched: on return to home, or under a quick-actions sheet. */
-    fun listsChanged() {
-        if (Api.loggedIn && Library.changes != watchlistAt) lifecycleScope.launch { loadWatchlist() }
-    }
-
     private suspend fun loadWatchlist() {
-        if (!Api.loggedIn) return
+        if (!Api.loggedIn || session != Api.sessionId) return
         val at = Library.changes
         val list = runCatching { Api.userList("watchlist", 1, "add_list") }.getOrNull() ?: return
-        watchlistAt = at
+        if (session != Api.sessionId || at != Library.changes) return
         keep(HomeCache.WATCHLIST, list)
         showWatchlist(list)
+        watchlistAt = at
     }
 
     /** [list] as My List, the official mobile app's row, ending in the whole list. An empty list gets no row. */
     private suspend fun showWatchlist(list: JSONObject) {
         val context = context ?: return
+        val revision = Library.changes
         val cards = withContext(Dispatchers.Default) {
             list.optJSONArray("posts").objects().map { t -> t.toCard(context) { context.openDetails(t) } }
         }
+        if (session != Api.sessionId || revision != Library.changes) return
         val name = getString(R.string.my_watchlist)
         setRow(WATCHLIST, R.string.my_watchlist, if (cards.isEmpty()) cards else cards + seeAll(cards) {
             startActivity(GridActivity.list(context, "watchlist", name))
         })
-        keepFirstRow()
     }
 
     /** The card ending a row of [posts] that opens all of it, its art four of their posters (SeeAll.kt). */
@@ -728,6 +768,7 @@ class HomeFragment : BrowseSupportFragment() {
 
     private suspend fun loadUser() {
         val response = runCatching { Api.user() }.getOrNull() ?: return
+        if (session != Api.sessionId) return
         // A refused session means it expired or was revoked elsewhere; a network error does not,
         // nor does 30nama failing in words of its own (Api.sessionEnded). Home would stay half
         // signed in over a forgotten session (its My List row's «بیشتر» opened a page whose rail
@@ -742,12 +783,14 @@ class HomeFragment : BrowseSupportFragment() {
 
     /** The continue row's last answer, as the server sent it; what shows leaves out [dismissed] titles. */
     private var watching = JSONArray()
+    private var watchingRender = 0
 
     /** A failed fetch keeps what is there, and says so (false); one from the last run is replaced as soon as this answers, as progress moves. */
     private suspend fun loadContinueWatching(): Boolean {
         val result = runCatching { Api.continueWatching() }.getOrNull() ?: return false
+        if (session != Api.sessionId) return false
         val context = context ?: return false
-        val posts = (result as? JSONObject)?.optJSONArray("posts") ?: result as? JSONArray ?: JSONArray()
+        val posts = (result as? JSONObject)?.optJSONArray("posts") ?: result as? JSONArray ?: return false
         // Gone from the server's list too: watched again later, a title may come back.
         dismissed.retainAll(posts.objects().map { it.titleId }.toSet())
         showContinueWatching(posts)
@@ -767,11 +810,14 @@ class HomeFragment : BrowseSupportFragment() {
      * refresh: the notify list fetched again and looked at with the row, which then says so, and
      * the launcher's row with it. A failed fetch looks again next time.
      */
-    // ponytail: the notify list's first page, its latest additions; page on if someone follows more series than that.
     private suspend fun lookForEpisodes() {
-        val list = runCatching { Api.userList("notify", 1, "add_list") }.getOrNull() ?: return
+        val revision = Library.changes
+        val posts = notifyTitles { page ->
+            if (session != Api.sessionId || revision != Library.changes) return@notifyTitles null
+            runCatching { Api.userList("notify", page, "add_list", background = true) }.getOrNull()
+        } ?: return
+        if (session != Api.sessionId || revision != Library.changes) return
         val context = context ?: return
-        val posts = list.optJSONArray("posts").objects()
         following = posts
         NewEpisodes.look(context, shown() + posts)
         showContinueWatching(watching)
@@ -790,16 +836,19 @@ class HomeFragment : BrowseSupportFragment() {
 
     /** The row as it shows, kept for the next launch and mirrored on the launcher's Play Next row (WatchNext). */
     private fun mirror(context: Context) {
+        val sessionId = Api.sessionId
+        if (session != sessionId || !Api.loggedIn) return
         val shown = shown()
         keep(HomeCache.WATCHING, JSONArray(shown))
+        if (Settings.privateViewing) return
         // The launcher's words in the app's language, which the activity's configuration carries and the application's does not.
         val app = context.applicationContext.createConfigurationContext(context.resources.configuration)
-        // Api.scope, so leaving home mid-sync can't cut it short.
-        Api.scope.launch { WatchNext.sync(app, shown, following) }
+        Api.accountScope.launch { WatchNext.sync(app, shown, following, sessionId) }
     }
 
     private suspend fun showContinueWatching(posts: JSONArray) {
         val context = context ?: return
+        val render = ++watchingRender
         watching = posts
         // Here, not below: NewEpisodes and Watched are the main thread's.
         val news = posts.objects().filter { NewEpisodes.of(context, it) != null }.mapTo(HashSet()) { it.titleId }
@@ -817,7 +866,7 @@ class HomeFragment : BrowseSupportFragment() {
                 }
             }
         }
-        setRow(CONTINUE, R.string.continue_watching, cards)
+        if (render == watchingRender && session == Api.sessionId) setRow(CONTINUE, R.string.continue_watching, cards)
     }
 
     /** OK held on a continue card: take it off the row, or go to its page instead of Cancel (Back cancels). */
@@ -826,17 +875,28 @@ class HomeFragment : BrowseSupportFragment() {
         activity.confirm(title.englishName, getString(R.string.continue_remove_question), getString(R.string.continue_remove), art = title.poster,
             secondary = getString(R.string.continue_info), onSecondary = { activity.openDetails(title) },
             actionIcon = R.drawable.settings_ic_clear, secondaryIcon = R.drawable.promo_info) {
-            // Off the row at once: the server takes a while to answer, and its list longer to drop the title.
-            dismissed += title.titleId
-            lifecycleScope.launch {
+            dismiss(title.titleId) { Api.dismissContinueWatching(it) }
+        }
+    }
+
+    internal fun dismiss(id: Int, request: suspend (Int) -> Unit) {
+        val activity = requireActivity()
+        if (session != Api.sessionId || !dismissed.add(id)) return
+        lifecycleScope.launch {
+            try {
                 showContinueWatching(watching)
                 mirror(activity)
-                runCatching { Api.dismissContinueWatching(title.titleId) }.onFailure {
-                    dismissed -= title.titleId // the server kept it: it comes back, and says why
-                    activity.toast(it)
-                }
-                loadContinueWatching()
+                if (session != Api.sessionId) return@launch
+                request(id)
+            } catch (e: Exception) {
+                if (session == Api.sessionId) dismissed -= id
+                if (e is CancellationException) throw e
+                if (session != Api.sessionId) return@launch
+                showContinueWatching(watching)
+                mirror(activity)
+                activity.toast(e)
             }
+            if (session == Api.sessionId) loadContinueWatching()
         }
     }
 
@@ -904,12 +964,16 @@ class HomeFragment : BrowseSupportFragment() {
         if (old != null) return (old.adapter as ArrayObjectAdapter).setItems(cards, SAME_CARD)
         val items = ArrayObjectAdapter(presenter).apply { setItems(cards, null) }
         val row = ListRow(HeaderItem(key.toLong(), getString(name)), items)
-        rows.add(rowsByKey.headMap(key).size, row)
+        val index = rowsByKey.keys.count { rank(it) < rank(key) }
+        rows.add(index, row)
         rowsByKey[key] = row
         // A row landing above the focused one moves the grid's selection without a word, and
         // fadePast, taking the next row for the one it had, left it at alpha 0 under the remote.
         focusedRow = -1
+        if (index == 0 && loaded) keepFirstRow()
     }
+
+    private fun rank(key: Int) = if (key == firstRow) TOP else key
 
     companion object {
         /** How old home's rows may get before they are fetched again: the official app's half hour. */
@@ -940,6 +1004,11 @@ class HomeFragment : BrowseSupportFragment() {
          */
         private val dismissed = HashSet<Int>()
 
+        fun clearDismissed(context: Context) {
+            dismissed.clear()
+            SavedFilters.clear(context)
+        }
+
         const val TOP = -1
         const val CONTINUE = 0
         const val WATCHLIST = 1
@@ -957,8 +1026,7 @@ class HomeFragment : BrowseSupportFragment() {
 /** The session is over (signed out here, or refused by the server): forget it and what came with it. */
 fun forgetSession(context: android.content.Context) {
     Api.token = null
-    Api.user = null
-    Library.clear()
+    HomeFragment.clearDismissed(context)
     Api.scope.launch { WatchNext.clear(context.applicationContext) }
     // The home kept for the next launch (HomeFragment.KEPT), the watched episodes, the followed
     // series' news and each title's speed and subtitle timing are this account's: they go with it.

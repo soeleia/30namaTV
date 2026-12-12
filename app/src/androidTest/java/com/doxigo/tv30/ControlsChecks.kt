@@ -16,7 +16,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.SilenceMediaSource
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -30,10 +29,10 @@ object ControlsChecks {
         val originalClient = Api.http
         val originalUser = Api.user
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = silentPlayerClient().addInterceptor { chain ->
             check(chain.request().url.pathSegments.last() == "stream")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"success":true,"result":{"info":{"title":{"english":"Controls check"}},"hls":[{"info":{"file_id":"test"},"file":{}}]}}""".toResponseBody()).build()
+                .body("""{"success":true,"result":{"info":{"title":{"english":"Controls check"}},"hls":[{"info":{"file_id":"test"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"}}]}}""".toResponseBody()).build()
         }.build()
         try {
             runOnMainSync {
@@ -92,10 +91,10 @@ object ControlsChecks {
                 matches.single().performClick()
             }
             // Five of the picture and its buffer, then the start's two waits and the last seek's.
-            await("Playback diagnostics did not display all eight values") {
+            await("Playback diagnostics did not display all ten values") {
                 val note = fragment.view?.findViewWithTag<TextView>("panelNote")
                 val decoder = (field(fragment, "preview") as SeekPreview).decoderName
-                note != null && note.isShown && note.lineCount >= 8 && note.text.lines().size == 8 &&
+                note != null && note.isShown && note.lineCount >= 10 && note.text.lines().size == 10 &&
                     "1920 × 1080".localDigits() in note.text && decoder != null && decoder in note.text
             }
             SystemClock.sleep(400) // the page slides in

@@ -51,8 +51,14 @@ class PerformanceChecks : Instrumentation() {
         super.finish(resultCode, results)
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onStart() {
         waitForIdleSync()
+        if (requestedCheck in setOf("controls", "title", "subtitles", "translate", "skip", "playback", "watched")) {
+            PlayerActivity.testMediaSource = {
+                androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
+            }
+        }
         when (requestedCheck) {
             "intro" -> return IntroChecks.run(this)
             "controls" -> return ControlsChecks.run(this)
@@ -76,11 +82,11 @@ class PerformanceChecks : Instrumentation() {
             "logos" -> return LogoChecks.run(this)
             "episodes" -> return EpisodeChecks.run(this)
             "seasons" -> return SeasonsChecks.run(this)
-        "playernotice" -> return PlayerNoticeChecks.run(this)
-        "offline" -> return OfflineChecks.run(this)
-        "gridnote" -> return GridNoteChecks.run(this)
-        "homenote" -> return HomeNoteChecks.run(this)
-        "searchnote" -> return SearchNoteChecks.run(this)
+            "playernotice" -> return PlayerNoticeChecks.run(this)
+            "offline" -> return OfflineChecks.run(this)
+            "gridnote" -> return GridNoteChecks.run(this)
+            "homenote" -> return HomeNoteChecks.run(this)
+            "searchnote" -> return SearchNoteChecks.run(this)
             "performance", null -> Unit // below
             // A name the runner knows and this does not must not pass as the performance suite.
             else -> return finish(Activity.RESULT_CANCELED, Bundle().apply { putString("stream", "FAIL: unknown check $requestedCheck\n") })
@@ -89,10 +95,11 @@ class PerformanceChecks : Instrumentation() {
         try {
             runBlocking {
                 pagerCancelsReplacedRequests()
+                listRemovalWhilePaging()
                 homeDoesNotWaitForExtras(signedIn = false)
                 homeDoesNotWaitForExtras(signedIn = true)
             }
-            result.putString("stream", "PASS: pager reset/cancel, guest and signed-in startup with blocked extras, late row order\n")
+            result.putString("stream", "PASS: pager reset/cancel, list removal while paging, guest and signed-in startup with blocked extras, late row order\n")
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
@@ -133,6 +140,36 @@ class PerformanceChecks : Instrumentation() {
         }
     }
 
+    private suspend fun listRemovalWhilePaging() = withContext(Dispatchers.Main) {
+        withTimeout(5_000) {
+            val items = ArrayObjectAdapter()
+            val oldPage = CompletableDeferred<Unit>()
+            var cancelled = false
+            var empty = false
+            var removed = false
+            val pager = Pager(this, items, { Card(it.titleId.toString(), source = it) {} }, onEmpty = { empty = true }) { page ->
+                if (!removed && page == 2) {
+                    oldPage.complete(Unit)
+                    try { awaitCancellation() } finally { cancelled = true }
+                }
+                val start = (page - 1) * 2 + if (removed) 2 else 1
+                org.json.JSONObject("""{"page":$page,"pages":2,"posts":[{"id":$start},{"id":${start + 1}}]}""")
+            }
+            pager.reset()
+            while (items.size() < 2) delay(10)
+            val kept = items[1]
+            pager.onSelected(kept)
+            oldPage.await()
+            removed = true
+            pager.removeFromList(setOf(1))
+            while (items.size() < 4) delay(10)
+            check(cancelled && items[0] === kept)
+            check((0 until items.size()).map { (items[it] as Card).title } == listOf("2", "3", "4", "5"))
+            pager.removeFromList(setOf(2, 3, 4, 5))
+            check(empty && items.size() == 0)
+        }
+    }
+
     private suspend fun homeDoesNotWaitForExtras(signedIn: Boolean) {
         val releaseMenu = CountDownLatch(1)
         val menuStarted = CompletableDeferred<Unit>()
@@ -150,10 +187,11 @@ class PerformanceChecks : Instrumentation() {
                 "home_stream" -> """{"movies":{"posts":[{"id":1,"title":{"english":"Performance test"},"options":{"title_type":"movie"}}]}}"""
                 else -> {
                     if (action == "menu") menuStarted.complete(Unit)
-                    check(releaseMenu.await(15, TimeUnit.SECONDS)) { "Menu was never released" }
+                    if (!releaseMenu.await(15, TimeUnit.SECONDS)) throw java.io.IOException("Menu was never released")
                     when (action) {
                         "menu" -> """{"categories":[{"name":"Test category","slug":"movies"}]}"""
-                        "user", "user_mylist" -> "{}"
+                        "user" -> """{"user_id":42}"""
+                        "user_mylist" -> """{"watchlist":{"post":[1]}}"""
                         "user_list" -> """{"posts":[]}"""
                         "continue_watching" -> """{"posts":[{"id":2,"title":{"english":"Continue test"},"options":{"title_type":"movie"}}]}"""
                         else -> error("Unexpected request: $action")
@@ -201,9 +239,36 @@ class PerformanceChecks : Instrumentation() {
                         override fun getSharedPreferences(name: String, mode: Int) = baseContext.getSharedPreferences("session-test-$name", mode)
                         override fun getContentResolver(): ContentResolver = throw UnsupportedOperationException("No launcher provider in this fixture")
                     }
+                    withTimeout(5_000) {
+                        while (Api.accountId != "42") delay(10)
+                        Library.ensureLoaded()
+                        Library.setMembership("watchlist", 1, true)
+                        check(Library.has("watchlist", 1)) { "Add removed an already saved title" }
+                    }
+                    val testKey = "performance-fixture"
+                    check(Settings.saveKey(testKey, "dummy-value"))
+                    val prefs = targetContext.getSharedPreferences("player", Context.MODE_PRIVATE)
+                    check(prefs.all.values.none { it == "dummy-value" })
+                    prefs.edit().putString("key_legacy-fixture", "legacy-value").apply()
+                    Settings.migrateKeys()
+                    check(!prefs.contains("key_legacy-fixture"))
+                    check(Settings.savedKey("legacy-fixture") == "legacy-value")
+                    check(Settings.saveKey("legacy-fixture", ""))
+                    Settings.forgetDecrypted()
+                    check(Settings.savedKey(testKey) == "dummy-value")
+                    Api.keepStream(1, false, org.json.JSONObject("""{"hls":[{}]}"""))
                     Recents.add(isolated, "previous account")
                     forgetSession(isolated)
+                    check(Settings.savedKey(testKey).isEmpty())
                     Api.token = "another-test-account"
+                    Api.user = org.json.JSONObject("""{"user_id":43}""")
+                    check(Settings.savedKey(testKey).isEmpty())
+                    check(Api.takeStream(1, false) == null)
+                    check(!Library.ready)
+                    Api.token = "performance-test"
+                    Api.user = org.json.JSONObject("""{"user_id":42}""")
+                    check(Settings.savedKey(testKey) == "dummy-value")
+                    check(Settings.saveKey(testKey, ""))
                     check(Recents.read(isolated).isEmpty()) { "The next account inherited a search" }
                 }
             }
@@ -220,6 +285,15 @@ class PerformanceChecks : Instrumentation() {
             client.dispatcher.cancelAll()
         }
     }
+}
+
+/** Silent playback has no video frames for SeekPreview or next-episode preloading. */
+internal fun silentPlayerClient() = OkHttpClient.Builder().addInterceptor { chain ->
+    val request = chain.request()
+    if (request.url.host == "fixture.invalid" && request.url.encodedPath == "/silent.m3u8") {
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(404).message("No video")
+            .body("".toResponseBody()).build()
+    } else chain.proceed(request)
 }
 
 internal fun Instrumentation.capture(name: String) {

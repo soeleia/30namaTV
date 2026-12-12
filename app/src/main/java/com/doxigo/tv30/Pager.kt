@@ -84,6 +84,19 @@ class Pager(
         loadIfNear()
     }
 
+    /** A removal shifts the following pages. Read the last page again to catch the
+     * titles that moved into it, retaining the cards already shown and their focus. */
+    fun removeFromList(ids: Set<Int>) {
+        if (count == 0 || ids.isEmpty()) return
+        val more = page < pages
+        cancel()
+        if (more) page = (page - 1).coerceAtLeast(0)
+        for (i in count - 1 downTo 0) {
+            if ((adapter[i] as Card).source?.titleId in ids) adapter.removeItems(i, 1)
+        }
+        if (count == 0 && !more) onEmpty() else loadIfNear()
+    }
+
     // An empty list has nothing to focus, so it keeps going until a page brings something or pages run out.
     private fun loadIfNear() {
         if (count == 0 || focus >= 0 && focus >= count - AHEAD) loadMore()
@@ -100,14 +113,15 @@ class Pager(
             val result = runCatching { fetch(page + 1) }
             if (mine != generation) return@launch // reset (new sort, new query) while this page was in flight
             result.onSuccess { r ->
-                page = r.optInt("page", page + 1)
-                pages = r.optInt("pages", page)
                 // Pages overlap when the list changes underneath; the official app dedupes too.
-                val fresh = r.optJSONArray("posts").objects().filter { seen.add(it.titleId) }
+                val fresh = r.optJSONArray("posts").objects().filterNot { it.titleId in seen }.distinctBy { it.titleId }
                 // Spans, fonts and unescaping for a page of cards: off the main thread, so a page
                 // landing mid-scroll doesn't cost frames.
                 val cards = withContext(Dispatchers.Default) { fresh.map(toCard) }
                 if (mine != generation) return@launch
+                page = r.optInt("page", page + 1)
+                pages = r.optInt("pages", page)
+                fresh.mapTo(seen) { it.titleId }
                 if (cards.isNotEmpty()) {
                     val first = count == 0
                     unskeleton()

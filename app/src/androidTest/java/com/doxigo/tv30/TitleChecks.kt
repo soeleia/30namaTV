@@ -9,7 +9,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -25,10 +24,10 @@ object TitleChecks {
         val originalLanguage = Api.language
         val originalLocale = Locale.getDefault()
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = silentPlayerClient().addInterceptor { chain ->
             check(chain.request().url.pathSegments.last() == "stream")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"success":true,"result":{"info":{"title":{"english":"Illicit Friends","local":"دوستان ممنوعه"}},"hls":[{"info":{"file_id":"test"},"file":{}}]}}""".toResponseBody()).build()
+                .body("""{"success":true,"result":{"info":{"title":{"english":"Illicit Friends","local":"دوستان ممنوعه"}},"hls":[{"info":{"file_id":"test"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"}}]}}""".toResponseBody()).build()
         }.build()
         try {
             for (language in listOf("fa", "en")) {

@@ -82,7 +82,8 @@ object SeekPreviewChecks {
                     exo.volume = 0f
                     if (language == "fa") setField(preview, "broken", lowest())
                 }
-                await("Playback did not start", 30_000) { exo.isPlaying }
+                await("Playback did not start", 30_000) { exo.isPlaying && (field(fragment, "firstFrameMs") as Long) >= 0 }
+                runOnMainSync { report.append("first video frame ($language): ").append(field(fragment, "firstFrameMs")).append(" ms\n") }
 
                 fun dropped(): Pair<Int, Int> {
                     var counts = 0 to 0
@@ -155,7 +156,16 @@ object SeekPreviewChecks {
                     // The storyboard fills on its own, every segment of this 10-minute film read only to its keyframe.
                     val segments = { (field(preview, "starts") as LongArray?)?.size ?: Int.MAX_VALUE }
                     val took = SystemClock.elapsedRealtime()
-                    await("The storyboard did not fill", 60_000) { frames(preview) >= segments() }
+                    try {
+                        await("The storyboard did not fill", 60_000) { frames(preview) >= segments() }
+                    } finally {
+                        runOnMainSync {
+                            val partial = field(preview, "heads")?.let { field(it, "cut") }
+                            report.append("storyboard: ").append(frames(preview)).append('/').append(segments())
+                                .append(", partial reads=").append(partial).append(", failed=").append(field(preview, "broken") != null)
+                                .append(", buffered ms=").append(exo.totalBufferedDuration).append('\n')
+                        }
+                    }
                     report.append("storyboard (en): ${frames(preview)} frames in ${SystemClock.elapsedRealtime() - took} ms\n")
                     var cut = false
                     runOnMainSync { cut = field(field(preview, "heads")!!, "cut") as Boolean }

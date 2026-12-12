@@ -45,6 +45,8 @@ object FiltersChecks {
         val originalUser = Api.user
         val originalLanguage = Api.language
         val originalLocale = Locale.getDefault()
+        val saved = targetContext.getSharedPreferences("saved_filters", android.content.Context.MODE_PRIVATE)
+        val originalMovies = saved.getString("guest.movie", null)
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         val calls = CopyOnWriteArrayList<Call>()
         var slow = CountDownLatch(1)
@@ -83,6 +85,7 @@ object FiltersChecks {
                     Api.language = language
                     Api.token = null
                     Api.user = null
+                    saved.edit().remove("guest.movie").apply()
                     clientField.set(Api, client)
                 }
                 val host = startActivitySync(GridActivity.archive(targetContext, "movies", if (fa) "فیلم‌ها" else "Movies")
@@ -228,6 +231,21 @@ object FiltersChecks {
                     } && first(24) == "adv imdb-rate s7 cSLOW d2010 p2 0"
                 }
 
+                fun openSaved() {
+                    press(KeyEvent.KEYCODE_DPAD_UP)
+                    await("Sort was unreachable") { focusedId() == R.id.grid_sort }
+                    press(toStart)
+                    await("Saved filters were unreachable") { focusedId() == R.id.filter_presets }
+                    press(KeyEvent.KEYCODE_DPAD_CENTER)
+                }
+                upFromGrid()
+                openSaved()
+                await("Save was not offered") { focused()?.contentDescription == host.getString(R.string.filter_save) }
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                await("The active filters were not saved") {
+                    SavedFilters.load(host, "movie") == listOf(Filter(country = "SLOW", score = 7.0, decade = 2010))
+                }
+
                 // Clear: every filter off, the sort kept, the remote on genre.
                 upFromGrid()
                 repeat(4) { press(toEnd) }
@@ -259,6 +277,17 @@ object FiltersChecks {
                         first() == "archive imdb-rate p1 0" && focusedId() == R.id.filter_genre
                 }
 
+                openSaved()
+                await("The saved filters were not offered") { focused()?.contentDescription?.contains("IMDb") == true }
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                await("Saved filters did not restore the result") { first() == combined && focusedId() == R.id.filter_presets }
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                await("The saved filters were not selected") { focused()?.contentDescription?.contains("IMDb") == true }
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                await("Remove was not offered") { focused()?.contentDescription == host.getString(R.string.filter_unsave) }
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                await("Removing a saved filter changed the result") { SavedFilters.load(host, "movie").isEmpty() && first() == combined }
+
                 runOnMainSync { host.finish() }
                 await("Grid did not close") { host.isDestroyed }
                 activity = null
@@ -276,6 +305,7 @@ object FiltersChecks {
                 Api.token = originalToken
                 Api.user = originalUser
                 Api.language = originalLanguage
+                saved.edit().putString("guest.movie", originalMovies).apply()
                 Locale.setDefault(originalLocale)
                 clientField.set(Api, originalClient)
             }

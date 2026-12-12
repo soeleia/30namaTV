@@ -53,9 +53,11 @@ object WatchNext {
      * same one: back only once there is another to offer, a later point or another episode; a new
      * episode taken off is no longer news in the app either.
      */
-    suspend fun sync(context: Context, watching: List<JSONObject>, following: List<JSONObject>?) {
+    suspend fun sync(context: Context, watching: List<JSONObject>, following: List<JSONObject>?, sessionId: Long) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        fun allowed() = sessionId == Api.sessionId && Api.loggedIn && !Settings.privateViewing
         lock.withLock {
+            if (!allowed()) return
             runCatching {
                 val resolver = context.contentResolver
                 val rows = withContext(Dispatchers.IO) {
@@ -65,8 +67,11 @@ object WatchNext {
                         generateSequence { if (it.moveToNext()) Row(it.getLong(0), it.getString(1).orEmpty(), it.getBlob(2)?.decodeToString(), it.getInt(3), it.getInt(4) != 0) else null }.toList()
                     }.orEmpty()
                 }
+                if (!allowed()) return
                 for (row in rows) if (!row.browsable && row.type == WatchNextPrograms.WATCH_NEXT_TYPE_NEW) row.title.toIntOrNull()?.let { NewEpisodes.dismiss(context, it) }
+                if (!allowed()) return
                 val wanted = programs(context, watching, following)
+                if (!allowed()) return
                 withContext(Dispatchers.IO) {
                     val kept = HashSet<String>()
                     for (row in rows) {

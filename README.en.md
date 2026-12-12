@@ -11,14 +11,16 @@ An unofficial Android TV app for watching 30nama, written in Kotlin on Android's
 ## Features
 
 - **Home** draws at once from the last saved copy, then refreshes without moving you. 30nama's featured titles page left and right at the top, and the remote's play key starts the one in view.
+- **Settings > App** lets you skip the opening logo with **Instant start** and choose the first row on Home. Save frequently used catalogue filters from the filters menu.
 - **Quick actions.** Hold OK on any poster for More info, adding it to or removing it from your three lists (Favorites, Watchlist, Notify me), and the trailer. On Continue Watching, the same menu removes a title from the row.
 - **Search** has its own Persian keyboard for TVs without one, opened by **Persian keyboard** beside the box. An empty box shows recent searches and 30nama's suggestions.
 - **Catalogue.** Movies, Series and Anime can be filtered by genre, country, minimum IMDb score and decade, and sorted six ways. Home's genre row lists every genre and leads to the full genre page.
 - **Trailers** play in the app: from Aparat in Iran (no VPN needed, often with Persian subtitles), from YouTube elsewhere, each falling back to the other. Hold OK on **Trailer** to pick the source. YouTube trailers need a WebView from 2019 or later.
 - **Player.** Above the seek bar there is only the title's poster and name; below it, the elapsed time, the length and when it ends. Left and right skip five seconds, faster while held. The next episode's opening loads during the credits, and **Settings > Playback > Preload** keeps more of the film on the TV's storage ahead of time.
-- **Quality & Speed > Playback diagnostics** shows the current video resolution, track bitrate, seconds buffered, decoder and dropped frames.
+- **Quality & Speed > Playback diagnostics** shows the current video resolution, track bitrate, seconds buffered, decoder and dropped frames. It also estimates how long you can keep watching if the connection drops and whether the buffer is growing. **Settings > Playback > Adaptive preload** adjusts how far ahead the player loads within your Preload limit.
 - **Resume** picks up where you left off. The TV keeps its own exact position for each title, because 30nama's saved point can lag behind. A title picked up partway offers **Start from the beginning** for its first ten seconds.
-- **Episodes** carry a check once watched, and a progress bar with the minutes left while partway through. This history is kept on the TV and cleared on sign-out.
+- **Episodes** carry a check once watched, and a progress bar with the minutes left while partway through. Hold OK on an episode to jump by number or mark an episode or a season watched or unwatched. These marks stay on this TV and clear on sign-out. **Settings > Account > Hide episode spoilers** hides the names and pictures of unwatched episodes.
+- **Private viewing** under **Settings > Account** stops new progress from being saved locally or sent to 30nama and hides the app's Play Next entries. 30nama still receives stream requests.
 - **Subtitles.** The player's Audio & Subtitles menu has three tools:
   - **Find subtitles** searches SubSource for the film or exact episode, plus SubDL and OpenSubtitles if you add their keys. It lists Persian first, and the best match for the playing file first, and loads your pick without stopping playback.
   - **Make Persian subtitles** translates the English subtitle into natural Persian with Claude, OpenAI or Gemini. It takes a few minutes while the film keeps playing, then switches itself on. After an interruption, select it again with the same English subtitle and model. The TV reuses every completed batch.
@@ -40,7 +42,9 @@ If you have one of the early test builds and the new APK won't install over it, 
 
 ## Updates
 
-Whenever home opens and six hours have passed since the last check, the app looks for a new release on GitHub and downloads it in the background. Once it's ready, home shows "Version … is ready" with **Install** at the top. If you dismiss it, a red dot stays on **Settings** until you install it from **Settings > App > App update**.
+On Android 6, open **Settings > App > App update** to download a release manually.
+
+On Android 7 and later, whenever home opens and six hours have passed since the last check, the app looks for a new release on GitHub and downloads it in the background. Once it's ready, home shows "Version … is ready" with **Install** at the top. If you dismiss it, a red dot stays on **Settings** until you install it from **Settings > App > App update**.
 
 Android asks you to confirm the install, and the first time it may ask you to allow installs from this app. The app only installs an APK with the same package name and signing key and a newer version.
 
@@ -57,6 +61,10 @@ Browsing and 30nama playback need no keys. A few extras use API keys from other 
   - Gemini 3.8 Flash: free within Gemini's free tier, but it slips more often
 
   Until you pick one, the best model of the first service with a key, in that order, translates. Costs go to your own account, and the result stays on the TV, so watching again is free. These services refuse connections from Iran without a VPN.
+
+Before translation starts, the player shows an estimate and asks for confirmation. You can stop a translation and resume later. Requests already sent may still be billed.
+
+Saved keys are encrypted. You can replace or clear a key. At sign-out, you can remove your keys or keep them for the same account. If an older installation had no identifiable account at upgrade, re-enter your keys. Keys added as a guest are shared by guests on that TV.
 
 To add a key, open **Settings > Services** and choose the service. The QR code opens the provider's key page on your phone. Enter the key on the TV using its keyboard, the paired Google TV remote keyboard, or **Paste**.
 

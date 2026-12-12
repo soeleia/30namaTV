@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_hide_spoilers">Hide episode spoilers</string>
+    <string name="settings_hide_spoilers_help">Hide titles and previews for unwatched episodes. On a series page, hold OK on an episode to jump to a number or mark an episode or season watched or unwatched.</string>
+    <string name="episode_jump">Jump to episode</string>
+    <string name="episode_jump_missing">No such episode in this season</string>
+    <string name="episode_jump_go">Go</string>
+    <string name="episode_jump_delete">Delete</string>
+    <string name="episode_mark_watched">Mark as watched</string>
+    <string name="episode_mark_unwatched">Mark as unwatched</string>
+    <string name="season_mark_watched">Mark season as watched</string>
+    <string name="season_mark_unwatched">Mark season as unwatched</string>
+    <string name="season_mark_confirm">Change all episodes in this season on this TV? This won\'t change your progress on 30nama.</string>
+    <string name="episode_mark_saved">Updated on this TV</string>
+</resources>

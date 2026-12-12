@@ -76,7 +76,7 @@ object AppUpdates {
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun init(context: Context) {
-        if (::app.isInitialized) return
+        if (::app.isInitialized || Build.VERSION.SDK_INT < 24) return
         app = context.applicationContext
         prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val manager = app.getSystemService(DownloadManager::class.java)
@@ -177,9 +177,7 @@ object AppUpdates {
                             if (Build.VERSION.SDK_INT >= 26 && !app.packageManager.canRequestPackageInstalls()) {
                                 activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}")))
                             } else {
-                                // Android 6's installer takes only file:// (content:// came with 7), and the file is
-                                // the download itself, in external files, which it can read (see updateFile).
-                                val uri = if (Build.VERSION.SDK_INT >= 24) FileProvider.getUriForFile(app, "${app.packageName}.updates", file) else Uri.fromFile(file)
+                                val uri = FileProvider.getUriForFile(app, "${app.packageName}.updates", file)
                                 activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply {
                                         clipData = ClipData.newRawUri("30namaTV update", uri)
@@ -300,7 +298,7 @@ object AppUpdates {
         // The finished download is brought into internal storage once, and everything below reads that
         // copy: what is checked is then what is installed (see updateFile). Whole or not at all: a copy
         // cut short would be turned down as the release's fault.
-        if (Build.VERSION.SDK_INT >= 24 && !file.isFile) {
+        if (!file.isFile) {
             val download = downloadFile(version) ?: return Status.Failed(Failure.DOWNLOAD)
             if (download.length() != size) return Status.Failed(Failure.INVALID_APK)
             val part = File("${file.path}.part")
@@ -337,16 +335,8 @@ object AppUpdates {
         return app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.resolve("updates/30namaTV-$version.apk")
     }
 
-    /**
-     * The file that is verified and handed to the installer: a copy of the download in internal
-     * storage ([verify] makes it), served by the FileProvider (xml/update_paths). The download itself
-     * was verified in and installed from shared storage, where up to Android 10 any app holding the
-     * storage permission can replace it between the check and the installer reading it.
-     * Android 6 (API 23) still installs the download itself: its installer takes only a file:// URI
-     * and cannot read this app's internal files, so that window stays open there.
-     */
+    /** Only the verified private copy can reach the installer. Android 6 uses the releases page. */
     private fun updateFile(version: String): File? {
-        if (Build.VERSION.SDK_INT < 24) return downloadFile(version)
         if (versionParts(version) == null) return null
         return app.filesDir.resolve("updates/30namaTV-$version.apk")
     }

@@ -23,12 +23,12 @@ Install the APK on the Android 11 Sony TV and verify:
 7. Persian/English player titles: `I`, `F` and `d` remain complete. Subtitle paragraphs stay centered across the screen while controls/title information are visible. Check punctuation with Persian and mixed English/numeric cues from the actual Friends subtitle file.
 8. Intro/recap skip buttons show a shrinking fill based on the marked segment's remaining playback time. It freezes while paused, updates after a seek and disappears when the segment ends. Automatic skip/next-episode settings retain their behavior.
 9. Audio/subtitle/quality/speed option labels share a consistent column edge in both interface languages. Test larger system font size and reduced motion.
-10. Updates: open Settings > App > App update. Check download progress, retry after a failed connection, allow this app as an installation source when Android asks, and confirm the system installer. Reject an APK from a different package/signing key or with an older version code. A main-branch artifact must not appear as a release update. On an Android 6.0–7.1 TV, also confirm that the installer opens at all (Android 6 is handed the external file, 7 the internal copy) and that Persian titles and body text draw in the app's faces rather than the system's.
+10. Updates: open Settings > App > App update. Check download progress, retry after a failed connection, allow this app as an installation source when Android asks, and confirm the system installer. Reject an APK from a different package/signing key or with an older version code. A main-branch artifact must not appear as a release update. On Android 6, verify that the update action opens the releases page or reports a missing browser. On Android 7, verify that the installer opens the private copy. Check Persian title and body fonts on both.
 11. Leave playback running for 20 minutes, switch episodes/quality/subtitles, then return home. Check for dropped frames, audio drift, memory growth and decoder failures in logcat.
 
 ## Collect evidence from the TV
 
-These read-only commands can capture timing/memory evidence after a manual session:
+Use the [read-only benchmark](performance.md#measure-an-existing-install) to capture comparable JSON during navigation or playback. For a manual session, these commands also capture timing and memory readings.
 
 ```sh
 adb -s YOUR_TV_IP:5555 shell dumpsys meminfo com.doxigo.tv30 > tv-memory.txt

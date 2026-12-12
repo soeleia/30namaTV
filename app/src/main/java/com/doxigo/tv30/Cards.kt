@@ -135,17 +135,14 @@ class CardRowPresenter : ListRowPresenter(FocusHighlight.ZOOM_FACTOR_NONE) {
             windowAlignmentOffsetPercent = 0f
             itemAlignmentOffset = 0
             itemAlignmentOffsetPercent = 0f
-            // The cards just past the row's end edge (about two posters) are laid out and attached
-            // as well, so their art is already downloading when a press scrolls them in. Before,
-            // each one asked for its poster only as it came on screen.
-            prefetchAttachedRows()
         }
     }
 
     override fun onBindRowViewHolder(holder: RowPresenter.ViewHolder, item: Any) {
         super.onBindRowViewHolder(holder, item)
-        val at = positions[(item as Row).id] ?: return
         val grid = (holder as ViewHolder).gridView
+        grid.prefetchAttachedRows()
+        val at = positions[(item as Row).id] ?: return
         grid.selectedPosition = at.coerceAtMost((grid.adapter?.itemCount ?: 0) - 1).coerceAtLeast(0)
     }
 
@@ -500,7 +497,7 @@ internal fun blank(context: Context): Drawable = ColorDrawable(ContextCompat.get
  */
 @SuppressLint("RestrictedApi")
 internal fun BaseGridView.prefetchAttachedRows() {
-    setExtraLayoutSpace((240 * resources.displayMetrics.density).toInt())
+    setExtraLayoutSpace(if (Settings.saveData) 0 else (240 * resources.displayMetrics.density).toInt())
 }
 private val FOCUSED = intArrayOf(android.R.attr.state_enabled, android.R.attr.state_focused)
 private val IDLE = intArrayOf(android.R.attr.state_enabled)

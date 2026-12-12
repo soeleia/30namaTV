@@ -16,6 +16,9 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.annotation.DrawableRes
+import androidx.core.view.AccessibilityDelegateCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.leanback.app.RowsSupportFragment
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.DiffCallback
@@ -31,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -40,6 +44,7 @@ import kotlin.math.roundToInt
  * `single` only fills in what the list left out.
  */
 class DetailsActivity : TvActivity() {
+    private val session = Api.sessionId
     private lateinit var title: JSONObject
     private lateinit var billboard: Billboard
     private lateinit var watch: Button
@@ -58,6 +63,10 @@ class DetailsActivity : TvActivity() {
     private var landing: Pair<Int, Int>? = null
     /** The seasons' rows of tiles, in order; coming back to the page their tiles catch up in place (see [onRestart]). */
     private val episodeRows = mutableListOf<ArrayObjectAdapter>()
+    private var episodeFiles = emptyList<JSONObject>()
+    private var episodePoint: JSONObject? = null
+    private var episodeRevision = 0
+    private var spoilersHidden = false
     /** In the seasons' place while 30nama's answer failed or came back empty (see [noteEpisodes]). */
     private var episodesNote: ListRow? = null
     /** In the seasons' place while a series' first answer is on its way (see [awaitEpisodes]). */
@@ -86,7 +95,10 @@ class DetailsActivity : TvActivity() {
             ?: RowsSupportFragment().also { supportFragmentManager.beginTransaction().replace(R.id.rows, it).commitNow() }
         rowsFragment = fragment
         fragment.adapter = rows
-        fragment.onItemViewClickedListener = OnItemViewClickedListener { _, item, _, _ -> (item as? Card)?.onClick?.invoke() }
+        fragment.onItemViewClickedListener = OnItemViewClickedListener { _, item, _, _ ->
+            val card = if (item is EpisodeItem) item.card else item as? Card
+            card?.onClick?.invoke()
+        }
         // The rows wait under the actions. Once the remote moves into them they rise to just below
         // the names, and the facts, synopsis and actions step aside; moving back up reverses it.
         val waiting = resources.getDimensionPixelSize(R.dimen.details_rows_top)
@@ -194,6 +206,10 @@ class DetailsActivity : TvActivity() {
     override fun onResume() {
         super.onResume()
         updateActions() // signed in, or a list changed, while we were away
+        if (Api.loggedIn && !Library.ready) lifecycleScope.launch {
+            runCatching { Library.ensureLoaded() }.onSuccess { updateActions() }
+                .onFailure { if (it !is CancellationException) toast(it) }
+        }
     }
 
     /**
@@ -202,6 +218,9 @@ class DetailsActivity : TvActivity() {
      */
     override fun onRestart() {
         super.onRestart()
+        if (episodeRows.isNotEmpty() && spoilersHidden != Settings.hideSpoilers) {
+            lifecycleScope.launch { showEpisodes(preparePlayback = false) }
+        }
         askEpisodes()
     }
 
@@ -326,6 +345,13 @@ class DetailsActivity : TvActivity() {
         for (group in Library.GROUPS) {
             val toggle = button(R.drawable.act_favorite, R.style.Widget_App_Button_Round).apply {
                 setOnFocusChangeListener { _, _ -> updateActions() }
+                ViewCompat.setAccessibilityDelegate(this, object : AccessibilityDelegateCompat() {
+                    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.isCheckable = Library.ready
+                        info.isChecked = Library.has(group, title.titleId)
+                    }
+                })
             }
             toggle.setOnClickListener {
                 // Library flips its state before suspending, so the button updates at once.
@@ -374,6 +400,8 @@ class DetailsActivity : TvActivity() {
         val round = resources.getDimensionPixelSize(R.dimen.button_pad_round)
         for ((group, toggle) in toggles) {
             toggle.visibility = if (Api.loggedIn) View.VISIBLE else View.GONE
+            toggle.isEnabled = Library.ready
+            toggle.alpha = if (Library.ready) 1f else .45f
             // At rest a 44dp circle around the 20dp icon; focused, it opens into the icon button's pill.
             val open = toggle.isFocused
             toggle.text = if (open) getString(labels.getValue(group)) else ""
@@ -425,55 +453,85 @@ class DetailsActivity : TvActivity() {
             if (!title.isMovie && episodeRows.isEmpty()) noteEpisodes(errorText(it))
             return
         }
+        if (session != Api.sessionId) return
         val all = stream.optJSONArray("hls").objects()
         if (title.isMovie) return resumeFilm(all, stream.optJSONObject("continue_watching"))
-        // Play's episode by the player's own rule (UpNext.kt): saved in the credits, it is the next one
-        // not yet seen, from its start (a finale starts over), so the button and the marked tile say what Play does.
-        val seasons = all.groupBy { it.obj("info")?.optInt("season") ?: 0 }.filterKeys { it != 0 }.toSortedMap()
-        if (seasons.isEmpty()) return run { if (episodeRows.isEmpty()) noteEpisodes(getString(R.string.episodes_none)) }
-        val saved = stream.optJSONObject("continue_watching")
-        // The server's point or where this TV left it, as the player picks (Watched.resumePoint).
-        val point = Watched.resumePoint(this, title.titleId, all, saved)
-        Watched.seed(this, all, saved)
+        if (all.isEmpty()) return run { if (episodeRows.isEmpty()) noteEpisodes(getString(R.string.episodes_none)) }
+        episodeFiles = all
+        episodePoint = stream.optJSONObject("continue_watching")
+        Watched.seed(this, all, episodePoint)
+        showEpisodes(preparePlayback = true)
+    }
+
+    private data class EpisodePlan(
+        val rows: List<Pair<String, List<EpisodeItem>>>, val file: JSONObject?, val verb: Int,
+        val label: String?, val landing: Pair<Int, Int>?,
+    )
+
+    private fun episodePlan(all: List<JSONObject>, saved: JSONObject?, history: Watched.Resume, art: String?, hideSpoilers: Boolean): EpisodePlan {
+        val point = history.point(all, saved)
         val savedIndex = point?.first ?: -1
-        val (playIndex, playAt) = Watched.upNext(this, all, savedIndex, point?.second ?: 0L)
-        val resumeFile = all.getOrNull(playIndex)?.str("info", "file_id")
-        warm(all.getOrNull(playIndex))
-        // The marked tile: how far in where Play resumes it, none where Play starts it, which it says as the next one.
-        val length = all.getOrNull(playIndex)?.let { Watched.of(this, it)?.duration }?.takeIf { it > 0 }
-        // Nor is a tile marked that Play starts over, seen to its end (a finished series' finale): it keeps its check.
-        val again = playIndex == savedIndex && playAt == 0L && all.getOrNull(playIndex)?.let { Watched.of(this, it)?.done } == true
-        val watching = resumeFile?.takeUnless { again }?.let { JSONObject().put("progress", if (playIndex == savedIndex && length != null) playAt * 100 / length else 0).put("next", playIndex != savedIndex) }
-        playVerb = when {
+        val (playIndex, playAt) = history.start(all, savedIndex, point?.second ?: 0L)
+        val resume = all.getOrNull(playIndex)
+        val state = resume?.let { history[it] }
+        val atStart = playAt == 0L && (state?.done == true || playIndex == savedIndex && state?.manual == true)
+        val watching = if (atStart) null else JSONObject()
+            .put("progress", if (playIndex == savedIndex && state != null && state.duration > 0) playAt * 100 / state.duration else 0)
+            .put("next", playIndex != savedIndex)
+        val verb = when {
             playIndex != savedIndex -> R.string.upnext_play
             playAt > 0 -> R.string.resume
             else -> R.string.watch
         }
-        resumeLabel = null
-        landing = null
-        // Every row the seasons make now, by its header: a season's own, or one per fifty of a long one.
-        val built = mutableListOf<Pair<String, List<Card>>>()
+        var label: String? = null
+        var position: Pair<Int, Int>? = null
+        val built = mutableListOf<Pair<String, List<EpisodeItem>>>()
+        val seasons = all.groupBy { it.obj("info")?.optInt("season") ?: 0 }.filterKeys { it != 0 }.toSortedMap()
         seasons.forEach { (season, files) ->
-            fun card(file: JSONObject): Card {
+            val card = { file: JSONObject ->
                 val fileId = file.str("info", "file_id")
-                return episodeCard(file, watching?.takeIf { fileId != null && fileId == resumeFile }, title.cover) {
+                episodeCard(file, watching?.takeIf { file === resume }, art, history[file], hideSpoilers,
+                    onLongClick = { episodeActions(file, season) }) {
+                    if (session != Api.sessionId) return@episodeCard
                     startActivity(PlayerActivity.intent(this, title.titleId, title.isFree, fileId, title))
                 }
             }
-            val resumeAt = files.indexOfFirst { resumeFile != null && it.str("info", "file_id") == resumeFile }
-            files.getOrNull(resumeAt)?.let { resumeLabel = getString(R.string.season_episode, season, it.episodeNumber) }
+            val resumeAt = files.indexOfFirst { it === resume }
+            files.getOrNull(resumeAt)?.let { label = getString(R.string.season_episode, season, it.episodeNumber) }
             val name = getString(R.string.season_n, season)
             val stretches = ranges(files.size)
             for (range in stretches.ifEmpty { listOf(files.indices) }) {
-                if (resumeAt in range) landing = built.size to resumeAt - range.first
+                if (resumeAt in range) position = built.size to resumeAt - range.first
                 val header = if (stretches.isEmpty()) name else getString(R.string.season_range, name, rangeLabel(files, range))
-                built += header to files.slice(range).map(::card)
+                built += header to range.map { EpisodeItem(files[it], card) }
             }
         }
+        prepareEpisodeCards(built.map { it.second }, position?.first)
+        return EpisodePlan(built, resume, verb, label, position)
+    }
+
+    private suspend fun showEpisodes(preparePlayback: Boolean) {
+        val revision = ++episodeRevision
+        val history = Watched.snapshot(this, title.titleId)
+        val all = episodeFiles
+        val saved = episodePoint
+        val art = title.cover
+        val hideSpoilers = Settings.hideSpoilers
+        val plan = withContext(Dispatchers.Default) { episodePlan(all, saved, history, art, hideSpoilers) }
+        if (revision != episodeRevision || session != Api.sessionId) return
+        val built = plan.rows
+        if (built.isEmpty()) return run { if (episodeRows.isEmpty()) noteEpisodes(getString(R.string.episodes_none)) }
+        if (preparePlayback) warm(plan.file)
+        playVerb = plan.verb
+        resumeLabel = plan.label
+        landing = plan.landing
         updateActions()
+        // Even a tile with no episode name needs a rebind to hide or restore its frame.
+        val diff = SameEpisode(redraw = spoilersHidden != hideSpoilers)
+        spoilersHidden = hideSpoilers
         // The rows as they stand: their tiles catch up in place, the one under the remote keeping it.
         if (built.map { it.first } == episodeRows.indices.map { (rows[it] as ListRow).headerItem.name }) {
-            return built.forEachIndexed { at, (_, cards) -> episodeRows[at].setItems(cards, SameEpisode) }
+            return built.forEachIndexed { at, (_, cards) -> episodeRows[at].setItems(cards, diff) }
         }
         // Else they are made again: the first time, in the note's place, or because a season came out
         // or a long one ran into its next fifty while the page was open. Filled in by their old
@@ -500,6 +558,43 @@ class DetailsActivity : TvActivity() {
         }
     }
 
+    private fun episodeActions(file: JSONObject, season: Int) {
+        if (session != Api.sessionId) return
+        val seasonFiles = episodeFiles.filter { it.obj("info")?.optInt("season") == season }
+        val name = getString(R.string.season_episode, season, file.episodeNumber)
+        val watched = Watched.of(this, file)?.done == true
+        val options = mutableListOf(R.string.episode_jump)
+        if (!Settings.privateViewing && file.str("info", "file_id") != null) {
+            options += if (watched) R.string.episode_mark_unwatched else R.string.episode_mark_watched
+            options += R.string.season_mark_watched
+            options += R.string.season_mark_unwatched
+        }
+        choose(name, options.map { getString(it) }, -1) { index ->
+            val action = options[index]
+            when (action) {
+                R.string.episode_jump -> jumpToEpisode(season, seasonFiles) { target ->
+                    val first = episodeRows.indexOfFirst { (it[0] as EpisodeItem).file.obj("info")?.optInt("season") == season }
+                    if (first >= 0) {
+                        landing = null
+                        rowsFragment.setSelectedPosition(first + target.first, false,
+                            ListRowPresenter.SelectItemViewHolderTask(target.second).apply { isSmoothScroll = false })
+                    }
+                }
+                R.string.episode_mark_watched, R.string.episode_mark_unwatched -> mark(listOf(file), !watched)
+                else -> confirm(getString(R.string.season_n, season), getString(R.string.season_mark_confirm), getString(action)) {
+                    mark(seasonFiles, action == R.string.season_mark_watched)
+                }
+            }
+        }
+    }
+
+    private fun mark(files: List<JSONObject>, done: Boolean) {
+        if (Settings.privateViewing || session != Api.sessionId) return
+        Watched.mark(this, files, done)
+        toast(getString(R.string.episode_mark_saved))
+        lifecycleScope.launch { showEpisodes(preparePlayback = false) }
+    }
+
     /**
      * 30nama's `stream` answer for the title as the page knows it, or why it didn't come; null for a
      * title that isn't the viewer's to stream. The answer goes on to the player Play opens
@@ -508,12 +603,12 @@ class DetailsActivity : TvActivity() {
     private suspend fun askStream(): Result<JSONObject>? {
         // Not a failure to say: Play asks again and says why (buildActions).
         runCatching { knowUser() }.onFailure { if (it is CancellationException) throw it }
-        if (!title.streamable) return null
+        if (!title.streamable || session != Api.sessionId) return null
         val id = title.titleId
         val free = title.isFree
         Api.keepStream(id, free, null)
         return runCatching { Api.stream(id, free) }
-            .onSuccess { Api.keepStream(id, free, it) }
+            .onSuccess { if (session == Api.sessionId) Api.keepStream(id, free, it) }
             .onFailure { if (it is CancellationException) throw it }
     }
 
@@ -641,11 +736,20 @@ class DetailsActivity : TvActivity() {
  * An episode's tile is the same tile by its file; one whose state moved is bound again where it is
  * (a payload, not a swap), so the one under the remote keeps it.
  */
-private object SameEpisode : DiffCallback<Card>() {
-    override fun areItemsTheSame(oldItem: Card, newItem: Card) = oldItem.source?.str("info", "file_id") == newItem.source?.str("info", "file_id")
-    override fun areContentsTheSame(oldItem: Card, newItem: Card) =
-        oldItem.subtitle?.toString() == newItem.subtitle?.toString() && oldItem.progress == newItem.progress && oldItem.watched == newItem.watched
-    override fun getChangePayload(oldItem: Card, newItem: Card): Any = newItem
+private class SameEpisode(private val redraw: Boolean) : DiffCallback<EpisodeItem>() {
+    override fun areItemsTheSame(oldItem: EpisodeItem, newItem: EpisodeItem) =
+        oldItem.file.str("info", "file_id") == newItem.file.str("info", "file_id")
+
+    override fun areContentsTheSame(oldItem: EpisodeItem, newItem: EpisodeItem): Boolean {
+        if (!oldItem.ready) return true
+        if (redraw || !newItem.ready) return false
+        val old = oldItem.card
+        val new = newItem.card
+        return old.title == new.title && old.subtitle?.toString() == new.subtitle?.toString() &&
+            old.progress == new.progress && old.watched == new.watched
+    }
+
+    override fun getChangePayload(oldItem: EpisodeItem, newItem: EpisodeItem): Any = newItem
 }
 
 /**

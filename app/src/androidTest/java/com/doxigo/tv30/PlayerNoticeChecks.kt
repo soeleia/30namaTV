@@ -68,6 +68,7 @@ object PlayerNoticeChecks {
                 "single" -> """{"success":true,"result":$film}"""
                 "stream" -> when (answer) {
                     "fail" -> """{"success":false,"msg":"internal error"}"""
+                    "missing" -> """{"success":true,"result":{"hls":[{"info":{"file_id":"film"},"file":{"m3u8":""}}]}}"""
                     "empty" -> """{"success":true,"result":{"hls":[]}}"""
                     else -> """{"success":true,"result":{"hls":[{"info":{"file_id":"film"},"file":{"m3u8":"https://cdn.invalid/film.m3u8"}}]}}"""
                 }
@@ -87,7 +88,7 @@ object PlayerNoticeChecks {
                 activity = startActivitySync(DetailsActivity.intent(targetContext, JSONObject(film))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as DetailsActivity
                 val host = checkNotNull(activity)
-                for ((broken, words) in listOf("fail" to R.string.error_server, "empty" to R.string.player_no_files)) {
+                for ((broken, words) in listOf("fail" to R.string.error_server, "empty" to R.string.player_no_files, "missing" to R.string.player_no_files)) {
                     answer = broken
                     val said = host.getString(words)
                     await({ "Play does not have the remote ($language, $broken): it is on ${host.currentFocus.let { (it as? TextView)?.text ?: it }}" }) {

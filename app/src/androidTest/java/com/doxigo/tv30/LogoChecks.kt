@@ -137,6 +137,14 @@ object LogoChecks {
                 await("The remote was not on the hero's button", detail = { "focus on ${main.currentFocus}" }) {
                     main.findViewById<View>(R.id.promo_more).isFocused
                 }
+                lateinit var dock: View
+                runOnMainSync {
+                    dock = main.findViewById(androidx.leanback.R.id.browse_container_dock)
+                    // A late Leanback layout asks for focus a second time without a D-pad press.
+                    check(!main.findViewById<View>(androidx.leanback.R.id.browse_frame).isFocusable)
+                    dock.findViewById<View>(androidx.leanback.R.id.row_content)?.requestFocus()
+                    check(main.findViewById<View>(R.id.promo_more).isFocused) { "A late layout took focus off the featured title" }
+                }
                 SystemClock.sleep(300)
                 sendKeyDownUpSync(if (language == "fa") KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
                 await("The hero did not turn to The Odyssey", detail = { "showing ${name.text}, focus on ${main.currentFocus}" }) { name.text.toString() == "The Odyssey" }
@@ -144,6 +152,10 @@ object LogoChecks {
                 await("The Odyssey's logo did not come in with the page", timeoutMs = 3_000) { logoShown(name) }
                 SystemClock.sleep(900)
                 capture("logos-home-$language-next")
+                sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                await("Down from the featured title did not open the rows") { dock.hasFocus() }
+                sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+                await("Up from the first row did not restore the featured title") { main.findViewById<View>(R.id.promo_more).hasFocus() }
                 runOnMainSync { main.finish() }
                 await("Home did not close") { main.isDestroyed }
                 activity = null

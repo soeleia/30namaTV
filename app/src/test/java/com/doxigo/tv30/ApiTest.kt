@@ -25,7 +25,32 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import kotlin.coroutines.EmptyCoroutineContext
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ApiTest {
+    @Test
+    fun aJsonErrorMustNotConfirmAnAccountChange() {
+        for (code in listOf(401, 403, 503)) {
+            for (json in listOf("""{"error":"unavailable"}""", """{"success":true}""", "")) {
+                assertThrows(IOException::class.java) { Api.parseAnswer(code, null, json, "user_list") }
+            }
+        }
+        assertTrue(Api.sessionEnded(Api.parseAnswer(401, null, """{"success":false,"msg":"login required"}""", "user")))
+        assertTrue(Api.parseAnswer(204, null, "", "observer").getBoolean("success"))
+        assertThrows(Api.Throttled::class.java) { Api.parseAnswer(429, "2", "{}", "user_list") }
+    }
+
+    @Test
+    fun onlyPlayableVariantsAreOffered() {
+        val missing = JSONObject("""{"file":{"m3u8":[{"default":" "},{"default":"bad"}]}}""")
+        assertFalse(Playlists.playable(missing))
+        val mixed = JSONObject("""{"file":{"m3u8":[{"label":"1080p"},{"label":"720p","default":"bad","2ch":"https://example.test/720.m3u8"}]}}""")
+        assertTrue(Playlists.playable(mixed))
+        val candidate = Playlists.variants(mixed).single()
+        assertEquals("720p", candidate.str("label"))
+        assertEquals("https://example.test/720.m3u8", Playlists.url(mixed, candidate, "6ch"))
+        assertTrue(Playlists.playable(JSONObject("""{"file":{"m3u8":"https://example.test/film.m3u8"}}""")))
+    }
+
     private fun words(msg: String?, language: String = "fa", loggedIn: Boolean = true) =
         Api.refusalText(msg, language, loggedIn) { id ->
             when (id) {

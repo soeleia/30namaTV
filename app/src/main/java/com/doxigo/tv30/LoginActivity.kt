@@ -269,7 +269,13 @@ class LoginActivity : TvActivity() {
             }
             response.takeIf { it.optBoolean("success") }?.str("result", "token")
         } ?: return false
-        Api.token = token
+        if (!Api.changeSession(token)) {
+            toast(getString(R.string.secure_storage_failed))
+            code = null
+            return false
+        }
+        Watched.clear(applicationContext)
+        Recents.clear(applicationContext)
         welcoming = true
         // The code turns into a check where the phone was pointed as soon as the approval lands:
         // waiting for the account first, the plate kept its code and «در حال بررسی…» for up to

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.media.MediaCodecList
+import android.net.Uri
 import android.os.Build
 import android.view.Gravity
 import android.view.View
@@ -19,6 +20,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.UriUtil
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.effect.Presentation
@@ -35,6 +37,7 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.TreeMap
@@ -231,7 +234,7 @@ class SeekPreview(private val root: ViewGroup, private val player: ExoPlayer, pr
         // An encrypted segment cut short won't decrypt, and an fMP4 one won't parse: those come whole.
         val cut = segments.first().url.substringBefore('?').endsWith(".ts", ignoreCase = true) &&
             segments.none { it.fullSegmentEncryptionKeyUri != null }
-        heads = Heads(playlist.targetDurationUs, cut)
+        heads = Heads(playlist, cut)
         media = MediaItem.Builder().setUri(playlist.baseUri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
         wanted = segmentAt(starts, player.currentPosition)
     }
@@ -252,8 +255,14 @@ class SeekPreview(private val root: ViewGroup, private val player: ExoPlayer, pr
         if (heads?.cut != true) board.clear()
         while (board.isNotEmpty() && board.first() in frames) board.removeFirst()
         if (board.isEmpty()) return
-        if (player.isLoading && player.totalBufferedDuration < SPARE_MS) root.postDelayed(pump, WAIT_MS)
-        else take(board.first())
+        if (player.isLoading && player.totalBufferedDuration < SPARE_MS) {
+            root.postDelayed(pump, WAIT_MS)
+            return
+        }
+        if (player.totalBufferedDuration >= SPARE_MS && !Settings.saveData) {
+            heads?.prepare(board.asSequence().drop(1).filterNot { it in frames }.take(2))
+        }
+        take(board.first())
     }
 
     /** Asks for segment [s]'s frame. While it loads, the read-ahead yields the connection to it (Buffering.priority), as it does to the player. */
@@ -292,6 +301,7 @@ class SeekPreview(private val root: ViewGroup, private val player: ExoPlayer, pr
 
     /** Lets go of the extractor (its player and decoder); the frames it took stay. */
     private fun release() {
+        heads?.pending?.clear()
         extractor?.close()
         extractor = null
         asking = null
@@ -353,14 +363,66 @@ class SeekPreview(private val root: ViewGroup, private val player: ExoPlayer, pr
      * [cut], or once a server ignores the range (200, not 206), segments come whole.
      */
     // ponytail: [HEAD_MS] is the knob; a frame whose keyframe outgrows it shows grey below the cut. Raise it if 30nama's ever do.
-    private class Heads(private val longestUs: Long, @Volatile var cut: Boolean) : DataSource.Factory {
-        /** The file's bytes a second, the most any reply has shown; 0 before the first. */
+    private class Heads(private val playlist: HlsMediaPlaylist, @Volatile var cut: Boolean) : DataSource.Factory {
+        private val longestUs = playlist.targetDurationUs
         @Volatile private var rate = 0L
+        val pending = PreviewReads<Uri>(Dispatchers.IO.asExecutor())
+
+        // Overlap network latency with the one software decoder. Only independent, unencrypted TS heads.
+        fun prepare(indices: Sequence<Int>) {
+            if (!cut || rate == 0L) return
+            val bytes = maxOf(LEAST, rate * HEAD_MS / 1000)
+            if (bytes > FIRST) return
+            for (index in indices) {
+                val segment = playlist.segments[index]
+                if (segment.hasGapTag || segment.byteRangeLength >= 0) continue
+                val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
+                if (uri.lastPathSegment?.endsWith(".ts", true) != true) continue
+                pending.offer(uri) {
+                    val spec = DataSpec.Builder().setUri(uri).setLength(bytes).build()
+                    val source = Buffering.upstream.createDataSource()
+                    try {
+                        source.open(spec)
+                        if (source.responseCode != 206) return@offer null
+                        val data = ByteArray(bytes.toInt())
+                        var at = 0
+                        while (at < data.size) {
+                            val count = source.read(data, at, data.size - at)
+                            if (count < 0) break
+                            at += count
+                        }
+                        if (at == 0) null else if (at == data.size) data else data.copyOf(at)
+                    } finally {
+                        source.close()
+                    }
+                }
+            }
+        }
 
         override fun createDataSource(): DataSource {
             val source = Buffering.upstream.createDataSource()
             return object : DataSource by source {
+                private var prefix: ByteArrayInputStream? = null
+                private var location: Uri? = null
+
+                override fun getUri() = location ?: source.uri
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    prefix?.read(buffer, offset, length) ?: source.read(buffer, offset, length)
+
+                override fun close() {
+                    if (prefix == null) source.close()
+                    prefix = null
+                    location = null
+                }
+
                 override fun open(dataSpec: DataSpec): Long {
+                    if (cut && dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) {
+                        pending.take(dataSpec.uri)?.let { data ->
+                            prefix = data.inputStream()
+                            location = dataSpec.uri
+                            return data.size.toLong()
+                        }
+                    }
                     if (!cut || dataSpec.uri.lastPathSegment?.endsWith(".ts", ignoreCase = true) != true) return source.open(dataSpec)
                     val head = if (rate == 0L) FIRST else maxOf(LEAST, rate * HEAD_MS / 1000)
                     val length = source.open(dataSpec.subrange(0, if (dataSpec.length == C.LENGTH_UNSET.toLong()) head else minOf(head, dataSpec.length)))

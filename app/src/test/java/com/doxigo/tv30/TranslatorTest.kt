@@ -35,6 +35,42 @@ class TranslatorTest {
     }
 
     @Test
+    fun evictingTheOldCacheDoesNotLoseAPaidTranslation() = runBlocking {
+        val model = Translator.MODELS.first()
+        val lines = listOf(Translator.Line(0, 1000, "hello"))
+        val previous = temp.newFolder()
+        val files = temp.newFolder()
+        val work = temp.newFolder()
+        val input = model.id + Translator.srt(lines, listOf("hello"))
+        val old = File(previous, "${model.provider.id}-${input.hashCode().toUInt()}.srt")
+        val expected = Translator.srt(lines, listOf("سلام"))
+        old.writeText(expected)
+        val saved = Translator.subtitle(files, work, model, lines, about, "fixture", previous)
+        assertEquals(files, saved.parentFile)
+        assertTrue(old.delete())
+        assertEquals(expected, Translator.subtitle(files, work, model, lines, about, "fixture").readText())
+    }
+
+    @Test
+    fun timeoutDoesNotReplayAPaidRequest() {
+        val model = Translator.MODELS.first()
+        val original = Translator.client
+        var calls = 0
+        Translator.client = original.newBuilder().addInterceptor {
+            calls++
+            throw java.net.SocketTimeoutException("Ambiguous provider response")
+        }.build()
+        try {
+            org.junit.Assert.assertThrows(java.net.SocketTimeoutException::class.java) {
+                runBlocking { Translator.translate(model, listOf(Translator.Line(0, 1000, "hello")), about, "fixture") }
+            }
+            assertEquals(1, calls)
+        } finally {
+            Translator.client = original
+        }
+    }
+
+    @Test
     fun incompleteReplyNeverBecomesASavedTranslation() {
         val model = Translator.MODELS.first { it.provider === Translator.CLAUDE }
         val lines = listOf(Translator.Line(0, 1000, "hello"), Translator.Line(1000, 2000, "goodbye"))

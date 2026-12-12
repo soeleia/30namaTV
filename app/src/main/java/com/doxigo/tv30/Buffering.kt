@@ -2,6 +2,8 @@ package com.doxigo.tv30
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -20,7 +22,6 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -32,8 +33,10 @@ import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import androidx.media3.exoplayer.upstream.BandwidthMeter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -73,15 +76,18 @@ object Buffering {
      * sends 30nama's API and its video different ways) got 200 and an empty HTML page,
      * `<html><body></body></html>`, for any path (seen 2026-11-22). The player read that as a broken
      * file and offered another quality, and the disk cache kept it as the segment. Here it is the 403
-     * it means, which Retry403 and a fresh `stream` answer (PlayerActivity.refresh) handle. Told by
-     * its first bytes, which no playlist (#EXTM3U) or segment starts with whatever its Content-Type
-     * says; an application interceptor, not a network one, so a gzipped playlist's are unzipped.
+     * it means, which Retry403 and a fresh `stream` answer (PlayerActivity.refresh) handle. A 206
+     * can start anywhere in a binary segment, so check only complete responses.
      */
     internal val refused = Interceptor { chain ->
         val response = chain.proceed(chain.request())
-        if (!response.isSuccessful || !response.peekBody(64).string().trimStart().startsWith('<')) return@Interceptor response
+        if (response.code != 200 || !isHtml(response.peekBody(64).string())) return@Interceptor response
         response.close()
         response.newBuilder().code(403).message("Forbidden").body(ByteArray(0).toResponseBody()).build()
+    }
+
+    private fun isHtml(text: String) = text.trimStart().let {
+        it.startsWith("<html", ignoreCase = true) || it.startsWith("<!doctype html", ignoreCase = true)
     }
 
     /**
@@ -174,14 +180,35 @@ object Buffering {
      * running (a signature for another exit IP, or an expired one) ends it, anything else backs off,
      * and the player sees neither.
      */
-    suspend fun prefetch(context: Context, player: ExoPlayer, upcoming: () -> String?) {
+    suspend fun prefetch(context: Context, player: ExoPlayer, bandwidth: BandwidthMeter, upcoming: () -> String?) {
+        val session = Session()
+        val listener = BandwidthMeter.EventListener { ms, bytes, _ ->
+            session.preload.sample(ms, bytes, SystemClock.elapsedRealtime())
+        }
+        bandwidth.addEventListener(Handler(player.applicationLooper), listener)
+        sessions[player] = session
+        try {
+            fill(context, player, session, upcoming)
+            // Diagnostics still work on TVs with too little disk space to preload.
+            awaitCancellation()
+        } finally {
+            bandwidth.removeEventListener(listener)
+            if (sessions[player] === session) sessions.remove(player)
+        }
+    }
+
+    private suspend fun fill(context: Context, player: ExoPlayer, session: Session, upcoming: () -> String?) {
         val cache = withContext(Dispatchers.IO) { cache(context.applicationContext) } ?: return
         // Downloading flavour: waits on a segment the player is writing instead of fetching it twice.
         val source = cacheSources(cache).setUpstreamPriorityTaskManager(priority).createDataSourceForDownloading()
         val buffer = ByteArray(CacheWriter.DEFAULT_BUFFER_SIZE_BYTES)
         // Playlists fetched here, by URL: a film's never change. A multivariant one leads to its
         // variant nearest the bitrate.
-        val playlists = HashMap<String, HlsPlaylist>()
+        val playlists = object : LinkedHashMap<String, HlsPlaylist>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HlsPlaylist>?) = size > 8
+        }
+        val current = SegmentWindow(cache)
+        val opening = SegmentWindow(cache)
         suspend fun fetch(url: String) = playlists.getOrPut(url) { withContext(Dispatchers.IO) { playlist(url) } }
         suspend fun media(url: String, bitrate: Int): HlsMediaPlaylist? {
             val fetched = fetch(url)
@@ -195,7 +222,7 @@ object Buffering {
         try {
             while (true) {
                 runInterruptible(Dispatchers.IO) { priority.proceed(C.PRIORITY_DOWNLOAD) } // the player's turn first
-                val percent = Settings.bufferPercent
+                val percent = Settings.bufferPercent.coerceIn(0, 100)
                 val manifest = player.currentManifest as? HlsManifest
                 val bitrate = player.videoFormat?.bitrate
                 val item = player.currentMediaItem
@@ -205,28 +232,46 @@ object Buffering {
                     // Auto moves with the bandwidth: the variant nearest the playing bitrate is the
                     // one it reads, and the one the next file starts on.
                     val playing = bitrate?.let { manifest?.multivariantPlaylist?.nearest(it) }
-                    val playlist = (if (playing == null || playing == manifest?.mediaPlaylist?.baseUri) manifest?.mediaPlaylist
-                    else media(playing, bitrate))?.takeIf { it.hasEndTag }
+                    val playlist = when {
+                        playing == null || playing == manifest?.mediaPlaylist?.baseUri -> manifest?.mediaPlaylist
+                        percent == 0 -> playlists[playing] as? HlsMediaPlaylist
+                        else -> media(playing, bitrate)
+                    }?.takeIf { it.hasEndTag }
+                    if (item != player.currentMediaItem || bitrate != player.videoFormat?.bitrate) continue
                     var next: DataSpec? = null
                     if (playlist != null) {
-                        val endUs = positionUs + (playlist.durationUs - positionUs) * percent / 100
-                        val (missing, runUs) = withContext(Dispatchers.IO) { nextSegment(cache, playlist, positionUs, endUs) }
-                        ready = Ready(item, positionUs / 1000, runUs / 1000)
+                        val limit = (playlist.durationUs - positionUs).coerceAtLeast(0) * percent / 100
+                        val ahead = if (Settings.adaptivePreload && player.isPlaying)
+                            session.preload.aheadUs(limit, bitrate, player.playbackParameters.speed, SystemClock.elapsedRealtime())
+                        else limit
+                        val (missing, runUs) = withContext(Dispatchers.IO) { nextSegment(current, playlist, positionUs, positionUs + ahead, readAhead) }
+                        // A cached video segment alone cannot play ahead of a separately streamed audio track.
+                        session.ready = if (manifest?.multivariantPlaylist?.audios?.any { it.url != null } == true) null
+                        else Ready(item, bitrate, positionUs / 1000, runUs / 1000, current)
                         next = missing.takeIf { percent > 0 }
-                    }
+                    } else session.ready = null
                     // This file's window full: the next one's opening, once [upcoming] says so.
-                    val url = if (next == null && percent > 0) upcoming() else null
-                    if (url != null) next = media(url, bitrate ?: Format.NO_VALUE)?.let { withContext(Dispatchers.IO) { nextSegment(cache, it, 0, OPENING_US).first } }
+                    val room = readAhead - current.bytes
+                    val url = if (next == null && percent > 0 && room > 0 && item == player.currentMediaItem) upcoming() else null
+                    if (url != null) next = media(url, bitrate ?: Format.NO_VALUE)?.let {
+                        withContext(Dispatchers.IO) { nextSegment(opening, it, 0, OPENING_US, room).first }
+                    }
                     if (next == null) {
                         delay(IDLE)
                         continue
                     }
-                    download(CacheWriter(source, next, buffer, null))
+                    if (item != player.currentMediaItem || bitrate != player.videoFormat?.bitrate) continue
+                    val started = SystemClock.elapsedRealtime()
+                    var received = 0L
+                    download(CacheWriter(source, next, buffer) { _, _, bytes -> received += bytes })
+                    val now = SystemClock.elapsedRealtime()
+                    session.preload.sample((now - started).toInt(), received, now)
                     failures = 0
                     forbidden = 0
                 } catch (e: PriorityTaskManager.PriorityTooLowException) {
                     // The player started loading mid-segment. The part on disk stays; the next turn resumes it.
                 } catch (e: IOException) {
+                    session.preload.interrupted()
                     if ((e as? HttpDataSource.InvalidResponseCodeException)?.responseCode == 403) {
                         // As the player does: the retry dials a fresh connection. Off the main thread, which
                         // this runs on: closing a TLS socket writes to it, and an older Android kills the app for it.
@@ -243,6 +288,11 @@ object Buffering {
             // Whatever else goes wrong in here ends the read-ahead, never the film.
         } finally {
             priority.remove(C.PRIORITY_DOWNLOAD)
+            session.ready = null
+            withContext(NonCancellable + Dispatchers.IO) {
+                current.clear()
+                opening.clear()
+            }
         }
     }
 
@@ -262,31 +312,34 @@ object Buffering {
      * is not, if it starts before [toUs] and within [readAhead] bytes (else null: the window is
      * full), and where that run on disk ends: how far playback could go on without the connection.
      */
-    private fun nextSegment(cache: Cache, playlist: HlsMediaPlaylist, fromUs: Long, toUs: Long): Pair<DataSpec?, Long> {
-        var bytes = 0L
-        var runUs = fromUs
-        for (segment in playlist.segments) {
+    private fun nextSegment(window: SegmentWindow, playlist: HlsMediaPlaylist, fromUs: Long, toUs: Long, budget: Long): Pair<DataSpec?, Long> {
+        val segments = playlist.segments
+        val found = segments.binarySearch { if (it.relativeStartTimeUs + it.durationUs <= fromUs) -1 else 1 }
+        window.start(playlist, -found - 1)
+        for (index in window.next until segments.size) {
+            val segment = segments[index]
             val startUs = segment.relativeStartTimeUs
-            if (startUs + segment.durationUs <= fromUs || segment.hasGapTag) continue
+            if (segment.hasGapTag) continue
             // Exactly the request the player makes for it, so both land on one cache entry.
             val spec = DataSpec.Builder().setUri(UriUtil.resolveToUri(playlist.baseUri, segment.url))
                 .setPosition(segment.byteRangeOffset).setLength(segment.byteRangeLength).build()
             if (!spec.uri.isMedia()) break // the player would not read it from the cache
-            val id = key.buildCacheKey(spec)
-            val length = if (spec.length != UNSET) spec.length
-            else ContentMetadata.getContentLength(cache.getContentMetadata(id)).takeIf { it != UNSET }?.minus(spec.position)
-            val cached = length?.let { cache.getCachedBytes(id, spec.position, it) } ?: 0L
-            if (length == null || cached < length) return spec.takeIf { startUs < toUs && bytes < readAhead } to runUs
-            bytes += cached
-            runUs = startUs + segment.durationUs
+            if (!window.cached(index, key.buildCacheKey(spec), spec.position, spec.length, startUs + segment.durationUs)) {
+                return spec.takeIf { startUs < toUs && window.fits(budget) } to (window.endUs ?: fromUs)
+            }
         }
-        return null to runUs
+        return null to (window.endUs ?: fromUs)
     }
 
     /** The run on disk from where the playhead was ([fromMs]) to [toMs], in [item]'s time, as [prefetch] last saw it. */
-    private class Ready(val item: MediaItem?, val fromMs: Long, val toMs: Long)
+    private class Ready(val item: MediaItem?, val bitrate: Int?, val fromMs: Long, val toMs: Long, val window: SegmentWindow)
 
-    private var ready: Ready? = null
+    private class Session {
+        val preload = Preload()
+        var ready: Ready? = null
+    }
+
+    private val sessions = mutableMapOf<Player, Session>()
 
     /**
      * Where the seek bar's loaded band ends: as far as playback could go on without the connection,
@@ -294,8 +347,35 @@ object Buffering {
      * Main thread, as [prefetch] runs.
      */
     fun bufferedPosition(player: Player): Long {
-        val run = ready?.takeIf { it.item == player.currentMediaItem && player.currentPosition in it.fromMs..it.toMs }
+        val run = sessions[player]?.ready?.takeIf {
+            !it.window.evicted && it.item == player.currentMediaItem && player.currentPosition in it.fromMs..it.toMs &&
+                it.bitrate == (player as? ExoPlayer)?.videoFormat?.bitrate
+        }
         return maxOf(player.bufferedPosition, run?.toMs ?: 0L)
+    }
+
+    fun connectionNote(context: Context, player: ExoPlayer): String {
+        val preload = sessions[player]?.preload
+        val now = SystemClock.elapsedRealtime()
+        val speed = player.playbackParameters.speed
+        val bps = preload?.throughput(now)
+        val rate = bps?.let { context.getString(R.string.player_bitrate_mbps, it / 1_000_000.0) } ?: context.getString(R.string.player_unknown)
+        val status = when (preload?.link(bps, player.videoFormat?.bitrate, speed)) {
+            Preload.Link.SLOW -> R.string.connection_slow
+            Preload.Link.TIGHT -> R.string.connection_tight
+            Preload.Link.FAST -> R.string.connection_fast
+            else -> R.string.connection_measuring
+        }
+        val position = player.currentPosition
+        val ahead = Preload.playableMs(position, bufferedPosition(player), speed)
+        val trend = when (preload?.trend(player.currentMediaItem, position, ahead, speed, now)) {
+            Preload.Trend.FILLING -> R.string.connection_filling
+            Preload.Trend.DRAINING -> R.string.connection_draining
+            Preload.Trend.STEADY -> R.string.connection_steady
+            null -> null
+        }
+        return context.getString(R.string.connection_rate, rate, context.getString(status)) + "\n" +
+            context.getString(R.string.connection_ready, ahead / 1000, trend?.let { " · " + context.getString(it) }.orEmpty())
     }
 
     /**
@@ -361,7 +441,7 @@ object Buffering {
             val spans = cache.getCachedSpans(key)
             if (spans.sumOf { it.length } > 1024) continue
             val text = spans.firstOrNull { it.position == 0L }?.file?.let { runCatching { it.readText() }.getOrNull() } ?: continue
-            if (text.trimStart().startsWith('<')) cache.removeResource(key)
+            if (isHtml(text)) cache.removeResource(key)
         }
     }
 
@@ -389,7 +469,6 @@ object Buffering {
     /** How much the player must hold ahead to start playing, or go on after running dry ([loadControl]). */
     const val START_MS = 2_500
 
-    private const val UNSET = C.LENGTH_UNSET.toLong()
     private const val IDLE = 5_000L
     /** How much of the next file the read-ahead loads before it plays. */
     private const val OPENING_US = 30_000_000L

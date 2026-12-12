@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="replace_key">Enter a replacement key</string>
+    <string name="secure_storage_failed">Could not save securely. Check your account and try again.</string>
+    <string name="private_viewing">Private viewing</string>
+    <string name="private_viewing_help">Stops saving new playback progress on this TV and sending it to 30nama. Hides Play Next on this TV. The service can still see streaming requests.</string>
+    <string name="remove_keys_question">Remove your service keys from this TV? If kept, they work only when you sign back in.</string>
+    <string name="remove_keys">Remove keys and sign out</string>
+    <string name="keep_keys">Keep keys and sign out</string>
+    <string name="translation_confirm">Start translation</string>
+    <string name="translation_stop">Stop translation</string>
+    <string name="translation_confirm_cost">Send English subtitles to %1$s? About $%2$s per two-hour film. Actual charges vary. Saved translations are reused.</string>
+    <string name="translation_confirm_free">Send subtitles to %1$s? Free within your allowance, then about $%2$s per two-hour film. Actual charges vary.</string>
+    <string name="translation_stopped">Stopped. Completed batches are saved. Requests already sent may still be billed.</string>
+</resources>

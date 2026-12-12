@@ -14,7 +14,6 @@ import android.widget.Button
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.SilenceMediaSource
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -37,11 +36,11 @@ object PlaybackChecks {
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         // Three episodes, none with a credits mark, each with 30nama's Persian subtitle.
         val fixture = """{"success":true,"result":{"info":{"title":{"english":"Playback check"}},"hls":[
-            {"info":{"file_id":"one","season":1,"episode_number":1},"file":{"subtitle":{"fa":"https://example.invalid/one.srt"}}},
-            {"info":{"file_id":"two","season":1,"episode_number":2},"file":{"subtitle":{"fa":"https://example.invalid/two.srt"}}},
-            {"info":{"file_id":"three","season":1,"episode_number":3},"file":{"subtitle":{"fa":"https://example.invalid/three.srt"}}}
+            {"info":{"file_id":"one","season":1,"episode_number":1},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{"fa":"https://example.invalid/one.srt"}}},
+            {"info":{"file_id":"two","season":1,"episode_number":2},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{"fa":"https://example.invalid/two.srt"}}},
+            {"info":{"file_id":"three","season":1,"episode_number":3},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{"fa":"https://example.invalid/three.srt"}}}
         ]}}"""
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = silentPlayerClient().addInterceptor { chain ->
             val name = chain.request().url.pathSegments.last()
             check(name == "stream" || name.endsWith(".srt"))
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -103,6 +102,14 @@ object PlaybackChecks {
             await("Playing video did not keep the screen lit", 15_000) { player.isPlaying && lit() }
             runOnMainSync { player.pause() }
             await("Paused video kept the screen lit") { !lit() }
+            runOnMainSync {
+                val position = player.currentPosition
+                val broken = JSONObject("""{"info":{"file_id":"broken"},"file":{"m3u8":[]}}""")
+                call(fragment, "play", broken, 0L)
+                check(playing() == "one" && player.currentPosition == position && !player.playWhenReady) {
+                    "A missing playlist changed the active episode or reset its playback"
+                }
+            }
 
             // The first episode has none before it: Previous restarts it, and channel down is the TV's.
             runOnMainSync { player.play() }

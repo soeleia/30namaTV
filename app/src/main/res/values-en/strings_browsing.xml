@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_instant_start">Instant start</string>
+    <string name="settings_instant_start_help">Skip the opening logo and show Home as soon as the catalogue is ready.</string>
+    <string name="settings_first_row">First row</string>
+    <string name="settings_first_row_help">Show this row first on Home when it has titles. The rest keep their usual order.</string>
+    <string name="settings_first_row_default">Default</string>
+    <string name="filter_presets">Saved filters</string>
+    <string name="filter_save">Save current filters</string>
+    <string name="filter_saved">Filters saved on this TV.</string>
+    <string name="filter_unsave">Remove current filters from saved</string>
+    <string name="filter_unsaved">Removed from saved filters.</string>
+    <string name="filter_save_hint">Choose a filter, then return here to save it.</string>
+</resources>

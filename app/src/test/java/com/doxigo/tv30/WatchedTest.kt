@@ -1,5 +1,6 @@
 package com.doxigo.tv30
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -72,14 +73,45 @@ class WatchedTest {
 
     @Test
     fun storedAndRead() {
-        val history = LinkedHashMap<String, Watched.Entry>()
-        Watched.put(history, "136993", Watched.Entry(1_980, 2_480, false))
-        Watched.put(history, "e1", Watched.Entry(2_650, 2_700, true))
-        val read = Watched.decode(Watched.encode(history) + "\nbroken line\n")
+        val history = Watched.legacy("136993 1980 2480 0\ne1 2650 2700 1\nbroken line\n")
+        val preferences = history.entries.mapIndexed { i, (id, entry) ->
+            "file.$id" to Watched.encode(i.toLong(), entry)
+        }.reversed().toMap().toMutableMap()
+        preferences["left.1"] = "136993 1980 0"
+        preferences["file.broken"] = "broken value"
+        val read = Watched.restore(preferences)
         assertEquals(listOf("136993", "e1"), read.keys.toList())
         assertEquals(1_980L, read.getValue("136993").furthest)
         assertTrue(read.getValue("e1").done)
-        assertTrue(Watched.decode(null).isEmpty())
+        val mark = Watched.Entry(0, 2480, false, manual = true)
+        preferences["file.136993"] = Watched.encode(3, mark)
+        val updated = Watched.restore(preferences)
+        assertEquals(listOf("e1", "136993"), updated.keys.toList())
+        assertEquals(mark, updated.getValue("136993"))
+        assertTrue(Watched.restore(emptyMap<String, String>()).isEmpty())
+    }
+
+    @Test
+    fun localMarksOverrideOldProgressUntilPlayback() {
+        val files = listOf("e1", "e2", "e3").map { JSONObject().put("info", JSONObject().put("file_id", it)) }
+        val saved = JSONObject().put("file_id", "e1").put("time", 1_000)
+        val marks = mutableMapOf<String, Watched.Entry>()
+        val playback = Watched.Resume(marks, "e1 1500 0")
+        assertEquals(0 to 1_500L, playback.point(files, saved))
+        val done = Watched.Entry(0, 0, true, manual = true)
+        marks["e1"] = done
+        marks["e2"] = done
+        assertEquals(0 to 0L, playback.point(files, saved))
+        assertEquals(2 to 0L, playback.start(files, 0, 0))
+        marks["e3"] = done
+        assertEquals(0 to 0L, playback.start(files, 0, 0))
+        marks["e1"] = done.copy(done = false)
+        assertEquals(0 to 0L, playback.point(files, saved))
+        assertEquals(0 to 0L, playback.start(files, 0, 0))
+        val fresh = Watched.merge(marks["e1"], 300, 1800, null)
+        assertFalse(fresh.manual)
+        assertFalse(fresh.done)
+        assertEquals(300L, fresh.furthest)
     }
 
     @Test

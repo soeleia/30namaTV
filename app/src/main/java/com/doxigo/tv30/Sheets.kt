@@ -77,9 +77,9 @@ import java.util.Locale
 //     Settings' panel does. OK applies and closes; onChoose gets the index of any pick, the
 //     current one too. Back and Esc close without it.
 //
-//   Activity.ask(title, value: String, link: String,
+//   Activity.ask(title, hasKey: Boolean, link: String,
 //                onSave: (key: String, answer: (note: CharSequence?, works: Boolean?) -> Unit) -> Unit)
-//     ask(getString(s.name), Settings.savedKey(s.id), s.link) { key, answer -> save(s, key, answer) }
+//     ask(getString(s.name), Settings.savedKey(s.id).isNotEmpty(), s.link) { key, answer -> save(s, key, answer) }
 //     The QR opens the provider's key page. Enter the key with the TV keyboard or paste it.
 //
 //   FragmentActivity.quickActions(title: JSONObject)
@@ -88,7 +88,7 @@ import java.util.Locale
 //     card with the poster at its start, and beside it the name, the billboard's facts, then
 //     «اطلاعات بیشتر», a step in or out of each list, and «تریلر» once Trailer finds one (it
 //     fades in under the rest). A list flips in place, through the title page's own path
-//     (Library.toggle), and the card stays for the next; the others close it and go. A guest,
+//     (Library.setMembership), and the card stays for the next; the others close it and go. A guest,
 //     who has no lists, gets one step to sign in in their place. Back and Esc close.
 //
 // All four are views laid over the page in android.R.id.content, not Dialogs, so the remote, focus,
@@ -187,7 +187,7 @@ fun Activity.choose(title: CharSequence, options: List<CharSequence>, current: I
     sheet.open(rows.getOrElse(current) { rows.first() }, title)
 }
 
-fun Activity.ask(title: CharSequence, value: String, link: String, onSave: (key: String, answer: (note: CharSequence?, works: Boolean?) -> Unit) -> Unit) {
+fun Activity.ask(title: CharSequence, hasKey: Boolean, link: String, onSave: (key: String, answer: (note: CharSequence?, works: Boolean?) -> Unit) -> Unit) {
     val dp = resources.displayMetrics.density
     // The form down the start side, as confirm's column but read from its start edge.
     val form = LinearLayout(this).apply {
@@ -204,11 +204,9 @@ fun Activity.ask(title: CharSequence, value: String, link: String, onSave: (key:
         maxLines = 3
         start()
     }, linear(MATCH, WRAP).apply { topMargin = px(8) })
-    // A key is Latin whatever the UI's language: left to right, in Inter with its slashed zero and
-    // tailed l, so a pasted key can be read back against the page it came from. No suggestions,
-    // no capitals, and an English keyboard where the IME takes the hint.
+    // A blank, masked replacement field. Never hand a stored credential to the keyboard.
     val field = EditText(this).apply {
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         if (Build.VERSION.SDK_INT >= 24) imeHintLocales = LocaleList(Locale.ENGLISH)
         background = ContextCompat.getDrawable(context, R.drawable.search_field)
@@ -220,8 +218,8 @@ fun Activity.ask(title: CharSequence, value: String, link: String, onSave: (key:
         textAlignment = View.TEXT_ALIGNMENT_TEXT_START
         gravity = Gravity.CENTER_VERTICAL
         setPaddingRelative(px(20), 0, px(20), 0)
-        setText(value)
-        setSelection(value.length)
+        isSaveEnabled = false
+        if (hasKey) hint = getString(R.string.replace_key)
     }
     // Paste beside the field, both the 44dp pill of the app's controls (the button's 48dp target
     // holds its pill 2dp in), so they line up.
@@ -257,7 +255,7 @@ fun Activity.ask(title: CharSequence, value: String, link: String, onSave: (key:
     }, linear(MATCH, WRAP).apply { topMargin = px(10) })
     val save = button(getString(R.string.sheet_save))
     form.addView(save, linear(MATCH, WRAP).apply { topMargin = px(24) })
-    val clear = if (value.isEmpty()) null else button(getString(R.string.sheet_clear))
+    val clear = if (!hasKey) null else button(getString(R.string.sheet_clear))
     clear?.let { form.addView(it, linear(MATCH, WRAP).apply { topMargin = px(8) }) }
 
     val page = LinearLayout(this).apply {
@@ -323,7 +321,10 @@ fun Activity.ask(title: CharSequence, value: String, link: String, onSave: (key:
             }
         }
     }
-    save.setOnClickListener { done(field.text.toString()) }
+    save.setOnClickListener {
+        if (field.text.isNullOrBlank()) say(getString(R.string.key_page_bad), R.color.settings_danger)
+        else done(field.text.toString())
+    }
     clear?.setOnClickListener { done("") }
     paste.setOnClickListener {
         val copied = getSystemService(ClipboardManager::class.java).primaryClip?.takeIf { it.itemCount > 0 }
@@ -419,12 +420,21 @@ fun FragmentActivity.quickActions(title: JSONObject) {
         }
     }
     fun mark() = lists.forEach { (group, toggle) ->
-        val (_, into, outOf, off, on) = LISTS.getValue(group)
+        val (label, into, outOf, off, on) = LISTS.getValue(group)
+        toggle.isEnabled = Library.ready
+        if (!Library.ready) {
+            toggle.text = getString(label)
+            return@forEach
+        }
         val has = Library.has(group, title.titleId)
         toggle.text = getString(if (has) outOf else into)
         toggle.icon(if (has) on else off)
     }
     mark()
+    if (lists.isNotEmpty() && !Library.ready) lifecycleScope.launch {
+        runCatching { Library.ensureLoaded() }.onSuccess { mark() }
+            .onFailure { if (it !is kotlinx.coroutines.CancellationException) toast(it) }
+    }
     // A guest's lists need an account: the one step that gets them, where the lists would be.
     val signIn = if (Api.loggedIn) null else put(action(getString(R.string.quick_sign_in), R.drawable.nav_lists))
     val trailer = put(action(getString(R.string.trailer), R.drawable.act_trailer)).apply { visibility = View.GONE }
@@ -458,8 +468,7 @@ fun FragmentActivity.quickActions(title: JSONObject) {
         // TalkBack's click reads the new state).
         // Its label names the list and what a press now does, so only a failure needs the notice: one
         // for a press that worked sat over the card's last action.
-        toggleList(group, title.titleId, quiet = true) { taken ->
-            if (taken) (this as? MainActivity)?.listsChanged() // home's My List row
+        toggleList(group, title.titleId, quiet = true) {
             mark() // a flip the server did not take is undone, one that waited for the lists is made
         }
         mark()
@@ -493,9 +502,10 @@ internal fun Activity.toggleList(group: String, id: Int, quiet: Boolean = false,
     val list = getString(LISTS.getValue(group)[0])
     // What the press asked for, as the icon showed it: the words for one that failed.
     val adding = !Library.has(group, id)
-    // Api.scope: leaving the page straight after must not cut the write short, with the flip made here and never there.
-    Api.scope.launch(Dispatchers.Main.immediate) {
-        val failure = runCatching { Library.toggle(group, id) }.exceptionOrNull()
+    // The write outlives the page, but ends with its account.
+    Api.accountScope.launch(Dispatchers.Main.immediate) {
+        val failure = runCatching { Library.setMembership(group, id, adding) }.exceptionOrNull()
+        if (failure is kotlinx.coroutines.CancellationException) return@launch
         if (failure != null || !quiet) toast(when {
             failure != null -> getString(if (adding) R.string.list_add_failed else R.string.list_remove_failed, list, errorText(failure))
             // By what the list holds now: lists not yet known at the press may have had the title in them.
@@ -511,7 +521,7 @@ internal fun Activity.toggleList(group: String, id: Int, quiet: Boolean = false,
  * rail's Back, home's Up to the hero) would act on the page beneath, so while open the window's
  * keys come here first, as a Dialog's own window would take them.
  */
-private class Sheet(
+internal class Sheet(
     private val activity: Activity,
     private val content: View,
     params: FrameLayout.LayoutParams,

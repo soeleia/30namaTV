@@ -44,8 +44,8 @@ object TranslateChecks {
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         val fixture = SystemClock.elapsedRealtime()
         val english = (1..CUES).joinToString("") { "$it\n${time(it * 2_000L)} --> ${time(it * 2_000L + 1_500)}\nLine $it (fixture $fixture).\n\n" }
-        val stream = """{"success":true,"result":{"info":{"title":{"english":"Night Shift 2024"}},"hls":[{"info":{"file_id":"translate"},"file":{"subtitle":{"en":"https://fixture.test/en.srt"}}}]}}"""
-        val api = OkHttpClient.Builder().addInterceptor { chain ->
+        val stream = """{"success":true,"result":{"info":{"title":{"english":"Night Shift 2024"}},"hls":[{"info":{"file_id":"translate"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{"en":"https://fixture.test/en.srt"}}}]}}"""
+        val api = silentPlayerClient().addInterceptor { chain ->
             val body = if (chain.request().url.pathSegments.last() == "stream") stream else english
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
         }.build()
@@ -75,7 +75,7 @@ object TranslateChecks {
             }.toString()
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("").body(body.toResponseBody("application/json".toMediaType())).build()
         }.build()
-        val made = File(targetContext.cacheDir, "subtitles")
+        val made = File(targetContext.filesDir, "translations")
         lateinit var provider: Translator.Provider
         fun forget() = made.listFiles().orEmpty().filter { it.name.startsWith("${provider.id}-") }.forEach(File::delete)
         try {
@@ -101,16 +101,27 @@ object TranslateChecks {
                 settle()
                 capture("translate-offer-$language")
                 runOnMainSync { checkNotNull(row(fragment, label)).performClick() }
+                val start = fragment.getString(R.string.translation_confirm)
+                await("Translation has no confirmation") { row(fragment, start) != null }
+                check(firstBatchCalls.get() == 0) { "A request was made before confirmation" }
+                runOnMainSync { checkNotNull(row(fragment, start)).performClick() }
                 val forty = if (language == "fa") "۴۰٪" else "40%"
                 val watch = fragment.getString(R.string.subtitle_translate_watch)
-                await("The page did not count up") { text(fragment)?.contains(forty) == true && row(fragment, watch)?.hasFocus() == true }
+                await("The page did not count up") { text(fragment).contains(forty) && row(fragment, watch)?.hasFocus() == true }
                 settle()
                 capture("translate-progress-$language")
-                failRemaining.countDown()
-                val rejected = fragment.getString(R.string.subtitle_translate_key, provider.id)
-                await("A refused key did not say so") { text(fragment)?.contains(rejected) == true && row(fragment, fragment.getString(R.string.subtitle_translate_again)) != null }
-                settle()
-                capture("translate-refused-$language")
+                if (language == "en") {
+                    val stop = fragment.getString(R.string.translation_stop)
+                    runOnMainSync { checkNotNull(row(fragment, stop)).performClick() }
+                    await("Cancellation did not return to subtitles") { row(fragment, label) != null }
+                    failRemaining.countDown()
+                } else {
+                    failRemaining.countDown()
+                    val rejected = fragment.getString(R.string.subtitle_translate_key, provider.id)
+                    await("A refused key did not say so") { text(fragment).contains(rejected) && row(fragment, fragment.getString(R.string.subtitle_translate_again)) != null }
+                    settle()
+                    capture("translate-refused-$language")
+                }
                 runOnMainSync { activity?.finish() }
                 await("Player did not close") { activity?.isDestroyed != false }
 
@@ -118,6 +129,9 @@ object TranslateChecks {
                 runOnMainSync { invoke(fragment, "openPanel", field(fragment, "subtitlesPage")) }
                 await("Make Persian subtitles was not offered after restart") { row(fragment, label) != null }
                 runOnMainSync { checkNotNull(row(fragment, label)).performClick() }
+                await("Translation has no confirmation") { row(fragment, start) != null }
+                check(firstBatchCalls.get() == 1) { "The saved first batch was lost" }
+                runOnMainSync { checkNotNull(row(fragment, start)).performClick() }
                 val found = fragment.getString(R.string.subtitle_found, Locale.forLanguageTag("fa").getDisplayLanguage(Locale.getDefault()), provider.id)
                 await("The Persian was not added and checked") { row(fragment, found)?.isSelected == true && row(fragment, label) == null }
                 settle()
@@ -132,7 +146,7 @@ object TranslateChecks {
 
                 check(firstBatchCalls.get() == 1) { "The completed batch was sent again after reopening playback" }
             }
-            result.putString("stream", "PASS: progress and refused-key feedback, completed batch reused after reopening playback, Persian SubRip selected\n")
+            result.putString("stream", "PASS: confirmation, cancellation, progress and refused-key feedback, completed batch reused after reopening playback, Persian SubRip selected\n")
         } catch (error: Throwable) {
             var page = ""
             runOnMainSync {

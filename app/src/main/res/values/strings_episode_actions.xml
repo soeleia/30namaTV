@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fa">
+    <string name="settings_hide_spoilers">پنهان کردن جزئیات قسمت‌ها</string>
+    <string name="settings_hide_spoilers_help">نام و تصویر قسمت‌هایی که هنوز ندیده‌اید پنهان می‌شود. در صفحهٔ سریال روی یک قسمت دکمهٔ تأیید را نگه دارید تا با وارد کردن شماره به قسمت دلخواه بروید یا قسمت یا فصل را دیده‌شده یا ندیده علامت بزنید.</string>
+    <string name="episode_jump">رفتن به قسمت</string>
+    <string name="episode_jump_missing">این قسمت در این فصل نیست</string>
+    <string name="episode_jump_go">برو</string>
+    <string name="episode_jump_delete">پاک کردن</string>
+    <string name="episode_mark_watched">دیده‌ام</string>
+    <string name="episode_mark_unwatched">ندیده‌ام</string>
+    <string name="season_mark_watched">تمام فصل را دیده‌ام</string>
+    <string name="season_mark_unwatched">تمام فصل را ندیده‌ام</string>
+    <string name="season_mark_confirm">وضعیت همهٔ قسمت‌های این فصل روی این تلویزیون تغییر کند؟ این کار روی سابقهٔ تماشای شما در ۳۰نما اثری ندارد.</string>
+    <string name="episode_mark_saved">روی این تلویزیون ذخیره شد</string>
+</resources>

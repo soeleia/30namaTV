@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fa">
+    <string name="settings_instant_start">شروع سریع</string>
+    <string name="settings_instant_start_help">نشان ۳۰نما را در آغاز برنامه نمایش نمی‌دهد. به‌محض آماده شدن فهرست، صفحهٔ اصلی باز می‌شود.</string>
+    <string name="settings_first_row">ردیف اول</string>
+    <string name="settings_first_row_help">اگر این ردیف عنوانی داشته باشد، بالاتر از بقیه در صفحهٔ اصلی نمایش داده می‌شود. ترتیب بقیهٔ ردیف‌ها تغییر نمی‌کند.</string>
+    <string name="settings_first_row_default">پیش‌فرض</string>
+    <string name="filter_presets">فیلترهای ذخیره‌شده</string>
+    <string name="filter_save">ذخیرهٔ فیلترهای فعلی</string>
+    <string name="filter_saved">فیلترها روی این تلویزیون ذخیره شدند.</string>
+    <string name="filter_unsave">حذف از فیلترهای ذخیره‌شده</string>
+    <string name="filter_unsaved">از فیلترهای ذخیره‌شده حذف شد.</string>
+    <string name="filter_save_hint">اول فیلترها را انتخاب کنید و بعد برای ذخیره به اینجا برگردید.</string>
+</resources>

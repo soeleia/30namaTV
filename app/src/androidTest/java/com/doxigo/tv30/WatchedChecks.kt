@@ -14,10 +14,10 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.SilenceMediaSource
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -39,16 +39,19 @@ object WatchedChecks {
         val originalUser = Api.user
         val originalAutoSkip = Settings.autoSkip
         val originalAutoplay = Settings.autoplay
+        val originalPrivate = Settings.privateViewing
+        val originalSpoilers = Settings.hideSpoilers
         val originalLanguage = Api.language
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         // Fresh file ids each run, so nothing a run before left in the history counts.
         val ids = (1..4).map { "watched-${System.currentTimeMillis()}-$it" }
-        val hls = ids.mapIndexed { i, id ->
-            """{"info":{"file_id":"$id","season":1,"episode_number":${i + 1}},"file":{},"options":{"end":"00:05:00"}}"""
+        var hls = ids.mapIndexed { i, id ->
+            val name = if (i == 2) "Hidden name" else ""
+            """{"info":{"file_id":"$id","season":1,"episode_number":${i + 1},"episode_name":"$name"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"},"options":{"end":"00:05:00"}}"""
         }.joinToString(",")
         val title = """{"id":1,"title":{"english":"Watched check"},"options":{"title_type":"series","free_stream":true}}"""
         var saved = "null"
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = silentPlayerClient().addInterceptor { chain ->
             val body = when (chain.request().url.pathSegments.last()) {
                 "stream" -> """{"success":true,"result":{"info":{"title":{"english":"Watched check"}},"continue_watching":$saved,"hls":[$hls]}}"""
                 "single" -> """{"success":true,"result":$title}"""
@@ -66,7 +69,10 @@ object WatchedChecks {
                 Api.user = null
                 Settings.autoSkip = false
                 Settings.autoplay = false
+                Settings.privateViewing = false
+                Settings.hideSpoilers = false
                 Watched.record(targetContext, file(3), 200, 600) // started elsewhere: a third in
+                Settings.privateViewing = true
             }
             frames.forEachIndexed { i, out -> scene(out, i) }
 
@@ -89,11 +95,23 @@ object WatchedChecks {
             runOnMainSync {
                 exo.volume = 0f
                 exo.setMediaSource(silence())
-                exo.seekTo(120_000)
+                exo.seekTo(90_000)
                 exo.prepare()
                 exo.play()
             }
-            await("Playback did not start") { exo.isPlaying }
+            await("Private playback did not start") { exo.isPlaying && exo.currentPosition >= 90_000 }
+            runOnMainSync {
+                exo.pause()
+                val files = (1..4).map(::file)
+                Watched.seed(host, files, JSONObject().put("file_id", ids[3]).put("time", 590))
+                check(Watched.of(host, file(4)) == null) { "Private mode imported server progress" }
+                check(Watched.of(host, file(1)) == null) { "Private pause was recorded in history" }
+                check(Watched.resumePoint(host, 1, files, null) == null) { "Private pause saved a resume point" }
+                Settings.privateViewing = false
+                exo.seekTo(120_000)
+                exo.play()
+            }
+            await("Playback did not resume") { exo.isPlaying && exo.currentPosition >= 120_000 }
             runOnMainSync { exo.pause() } // a pause reports
             await("Two minutes in was not recorded as started") {
                 Watched.of(host, file(1))?.let { !it.done && (it.progress ?: 0f) in 0.19f..0.22f } == true
@@ -152,6 +170,7 @@ object WatchedChecks {
                 if (language == "fa") {
                     // Back on the page (from the player, say) with episode 4 seen since: it catches up in place, focus kept.
                     runOnMainSync {
+                        Settings.hideSpoilers = true
                         Watched.record(page, file(4), 590, 600)
                         callActivityOnRestart(page)
                     }
@@ -161,11 +180,27 @@ object WatchedChecks {
                     runOnMainSync { check(tiles(page.window.decorView).firstOrNull { it.isFocused }?.let(::number) == 2) { "The refresh moved focus off episode 2" } }
                     SystemClock.sleep(400)
                     capture("watched-title-refreshed")
+                    episodeActions(page)
                 }
                 runOnMainSync { page.finish() }
                 await("Title page did not close") { page.isDestroyed }
             }
-            result.putString("stream", "PASS: started and seen recorded from playback, panel and title page marks, TalkBack words, Play and Down on the resumed episode, refresh in place\n")
+            val prefix = "long-${ids.first()}"
+            hls = (1..200).joinToString(",") {
+                """{"info":{"file_id":"$prefix-$it","season":1,"episode_number":$it}}"""
+            }
+            saved = """{"file_id":"$prefix-173","time":120,"progress":20}"""
+            details = startActivitySync(DetailsActivity.intent(targetContext, JSONObject(title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as DetailsActivity
+            val longSeries = checkNotNull(details)
+            await("Long series did not display its first range") {
+                (field(longSeries, "watch") as Button).isFocused && tiles(longSeries.window.decorView).any { it.width > 0 && number(it) == 1 }
+            }
+            sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("Down did not land on the fourth range's resume episode") {
+                tiles(longSeries.window.decorView).any { it.isFocused && number(it) == 173 }
+            }
+            jump(longSeries, 67)
+            result.putString("stream", "PASS: private playback, local progress, resume focus, episode jump across ranges, spoiler control and episode and season marks\n")
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
             resultCode = Activity.RESULT_CANCELED
@@ -178,14 +213,68 @@ object WatchedChecks {
             runOnMainSync {
                 Settings.autoSkip = originalAutoSkip
                 Settings.autoplay = originalAutoplay
+                Settings.privateViewing = originalPrivate
+                Settings.hideSpoilers = originalSpoilers
                 Api.user = originalUser
                 Api.language = originalLanguage
+                Api.keepStream(1, true, null)
                 clientField.set(Api, originalClient)
                 frames.forEach { it.delete() }
             }
             client.dispatcher.cancelAll()
         }
         finish(resultCode, result)
+    }
+
+    private fun Instrumentation.openMenu(page: DetailsActivity) {
+        runOnMainSync { page.currentFocus?.performLongClick() }
+        await("Episode menu did not open") { page.currentFocus?.isLaidOut == true && page.currentFocus?.contentDescription == page.getString(R.string.episode_jump) }
+    }
+
+    private fun Instrumentation.jump(page: DetailsActivity, episode: Int) {
+        fun key(code: Int) = sendKeyDownUpSync(code)
+        openMenu(page)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("Episode keypad did not open") { page.currentFocus?.isLaidOut == true && (page.currentFocus as? Button)?.text?.toString() == "1".localDigits() }
+        episode.toString().forEach { key(KeyEvent.KEYCODE_0 + it.digitToInt()) }
+        repeat(3) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(2) { key(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        await("Cannot reach Go on the remote") { (page.currentFocus as? Button)?.text?.toString() == page.getString(R.string.episode_jump_go) }
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("Episode jump did not move focus to $episode") { tiles(page.window.decorView).any { it.isFocused && number(it) == episode } }
+    }
+
+    private fun Instrumentation.episodeActions(page: DetailsActivity) {
+        fun tile(n: Int) = tiles(page.window.decorView).firstOrNull { number(it) == n }
+        fun marked(n: Int) = tile(n)?.contentDescription?.endsWith(page.getString(R.string.episode_watched))
+        fun key(code: Int) = sendKeyDownUpSync(code)
+        await("Unwatched episode name or cached art is visible") {
+            val third = tile(3) ?: return@await false
+            val second = tile(2) ?: return@await false
+            (field(third, "name") as TextView).text.isEmpty() && (field(third, "frame") as ImageView).drawable == null &&
+                (field(second, "frame") as ImageView).drawable == null
+        }
+        jump(page, 3)
+        for (watched in listOf(true, false)) {
+            openMenu(page)
+            key(KeyEvent.KEYCODE_DPAD_DOWN)
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("Episode 3 did not update its mark and name") {
+                val third = tile(3) ?: return@await false
+                third.isFocused && marked(3) == watched && third.contentDescription.contains("Hidden name") == watched
+            }
+        }
+        for (watched in listOf(true, false)) {
+            openMenu(page)
+            repeat(if (watched) 2 else 3) { key(KeyEvent.KEYCODE_DPAD_DOWN) }
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("Season change did not ask for confirmation") { (page.currentFocus as? Button)?.text?.toString() == page.getString(R.string.sheet_cancel) }
+            key(KeyEvent.KEYCODE_DPAD_UP)
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("Season change missed an episode") {
+                (1..4).all { marked(it) == watched } && !tile(2)!!.contentDescription.contains(page.getString(R.string.episode_watching))
+            }
+        }
     }
 
     /** Episode 1 seen (its check, dimmed, the word), [watching] says so, 3 its minutes left, 4 as it was. */

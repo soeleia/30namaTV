@@ -17,7 +17,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.text.SubtitleParser
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -36,10 +35,10 @@ object SubtitleChecks {
         val prefs = targetContext.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
         val originalSubtitle = prefs.getString("subtitle", null)
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = silentPlayerClient().addInterceptor { chain ->
             check(chain.request().url.pathSegments.last() == "stream")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"success":true,"result":{"info":{"title":{"english":"A title that must never push the subtitles sideways"}},"hls":[{"info":{"file_id":"test"},"file":{}}]}}""".toResponseBody()).build()
+                .body("""{"success":true,"result":{"info":{"title":{"english":"A title that must never push the subtitles sideways"}},"hls":[{"info":{"file_id":"test"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"}}]}}""".toResponseBody()).build()
         }.build()
         try {
             for (language in listOf("fa", "en")) {

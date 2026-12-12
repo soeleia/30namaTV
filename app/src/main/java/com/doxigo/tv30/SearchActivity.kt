@@ -138,7 +138,6 @@ class SearchFragment : Fragment(), SearchBar.SearchBarListener {
             // the rows it laid out last, and three of them fall short of six as the keys hand the
             // results their width back (GridLayoutManager.processRowSizeSecondary).
             setColumnWidth((112 * dp).toInt())
-            prefetchAttachedRows()
         }
         bar.nextFocusDownId = grid.id
         content.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -361,6 +360,7 @@ class SearchFragment : Fragment(), SearchBar.SearchBarListener {
     /** Coming back to the page while the results didn't come asks again on its own, as a catalogue does. */
     override fun onStart() {
         super.onStart()
+        grid.prefetchAttachedRows()
         if (failed) retry()
     }
 

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_adaptive_preload">Adaptive preload</string>
+    <string name="settings_adaptive_preload_help">On a fast, steady connection, the TV loads less ahead. If the connection slows down or you pause, it loads up to the limit you set under Preload.</string>
+    <string name="settings_adaptive_max">With adaptive preload, up to about %1$s of a two-hour 1080p film.</string>
+    <string name="connection_rate">Connection: %1$s · %2$s</string>
+    <string name="connection_ready">Ready ahead: %1$d s%2$s</string>
+    <string name="connection_fast">Keeping up</string>
+    <string name="connection_tight">Little headroom</string>
+    <string name="connection_slow">Too slow</string>
+    <string name="connection_measuring">Measuring</string>
+    <string name="connection_filling">Filling</string>
+    <string name="connection_draining">Draining</string>
+    <string name="connection_steady">Steady</string>
+</resources>

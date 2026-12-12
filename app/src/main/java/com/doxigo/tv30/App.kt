@@ -8,6 +8,7 @@ import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.network.DeDupeConcurrentRequestStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import okhttp3.Dispatcher
 import okio.Path.Companion.toOkioPath
@@ -17,7 +18,10 @@ class App : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         Api.init(this)
         Settings.init(this)
+        Settings.migrateKeys()
         AppUpdates.init(this)
+        val session = Api.sessionId
+        Api.scope.launch(Dispatchers.IO) { Watched.warm(this@App, session) }
         // The kept logos, read behind the launch motion: the billboard's first title is written with its logo, not its words first.
         if (Tmdb.enabled) Api.scope.launch { Logos.warm(this@App) }
     }

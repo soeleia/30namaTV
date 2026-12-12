@@ -28,7 +28,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.Locale
 
@@ -473,6 +472,10 @@ class SettingsActivity : TvActivity() {
                     note = ::bufferNote, ahead = { bufferMinutes().toFloat() / FILM_MINUTES }) {
                     if (it == 0) getString(R.string.settings_off) else getString(R.string.settings_percent, it)
                 },
+                toggle(R.string.settings_adaptive_preload, text(R.string.settings_adaptive_preload_help),
+                    { Settings.adaptivePreload }, { Settings.adaptivePreload = it }) {
+                    if (Settings.bufferPercent == 0) getString(R.string.settings_buffer_off) else null
+                },
                 toggle(R.string.settings_autoplay, text(R.string.settings_autoplay_help), { Settings.autoplay }, { Settings.autoplay = it }),
                 toggle(R.string.settings_auto_skip, text(R.string.settings_auto_skip_help), { Settings.autoSkip }, { Settings.autoSkip = it }),
             )),
@@ -495,6 +498,8 @@ class SettingsActivity : TvActivity() {
         return when {
             percent == 0 -> getString(R.string.settings_buffer_off)
             readAhead == 0L -> getString(R.string.settings_buffer_no_room)
+            Settings.adaptivePreload -> getString(R.string.settings_adaptive_max,
+                resources.getQuantityString(R.plurals.settings_minutes, minutes, minutes))
             else -> getString(
                 if (minutes < FILM_MINUTES * percent / 100) R.string.settings_buffer_capped else R.string.settings_buffer_ahead,
                 getString(R.string.settings_percent, percent),
@@ -558,6 +563,8 @@ class SettingsActivity : TvActivity() {
         sample.animate().alpha(1f).translationY(0f).setStartDelay(0).setInterpolator(Motion.easeOut).setDuration(Motion.ENTER).start()
     }
 
+    private val homeOptions by lazy { HomeOptions(this) }
+
     private fun app(): List<Group> = listOf(
         Group(R.string.settings_group_interface, listOf(
             Option(
@@ -581,6 +588,11 @@ class SettingsActivity : TvActivity() {
             Option(R.string.version, text(R.string.settings_version_help), value = { BuildConfig.VERSION_NAME.localDigits() }),
             Option(R.string.app_update, text(R.string.app_update_help), value = ::updateValue,
                 note = ::updateNote, trail = R.drawable.player_chevron) {
+                if (android.os.Build.VERSION.SDK_INT < 24) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(AppUpdates.RELEASES_URL))) }
+                        .onFailure { toast(getString(R.string.update_browser_missing)) }
+                    return@Option
+                }
                 when (val status = AppUpdates.state.value) {
                     is AppUpdates.Status.Ready -> AppUpdates.openInstall(this)
                     is AppUpdates.Status.Failed -> when (status.reason) {
@@ -594,9 +606,31 @@ class SettingsActivity : TvActivity() {
                 }
             },
         )),
+        Group(R.string.nav_home, listOf(
+            toggle(R.string.settings_instant_start, text(R.string.settings_instant_start_help), { homeOptions.instant }, { homeOptions.instant = it }),
+            firstRow(),
+        )),
     )
 
-    private fun updateValue(): CharSequence = when (val status = AppUpdates.state.value) {
+    private fun firstRow(): Option {
+        val rows = linkedMapOf(
+            HomeFragment.TOP to R.string.settings_first_row_default,
+            HomeFragment.WATCHLIST to R.string.list_watchlist,
+            HomeFragment.TRENDING to R.string.trending_week,
+            HomeFragment.SUGGESTED to R.string.suggested,
+            HomeFragment.MOVIES to R.string.movies,
+            HomeFragment.SERIES to R.string.series,
+            HomeFragment.ANIME to R.string.anime,
+            HomeFragment.LISTS to R.string.my_lists,
+            HomeFragment.CATEGORIES to R.string.categories,
+            HomeFragment.GENRES to R.string.genres,
+        )
+        return cycle(R.string.settings_first_row, text(R.string.settings_first_row_help), rows.keys.toList(),
+            { homeOptions.firstRow.takeIf { it in rows } ?: HomeFragment.TOP }, { homeOptions.firstRow = it }) { getString(rows.getValue(it)) }
+    }
+
+    private fun updateValue(): CharSequence = if (android.os.Build.VERSION.SDK_INT < 24) getString(R.string.update_releases)
+    else when (val status = AppUpdates.state.value) {
         AppUpdates.Status.Idle -> getString(R.string.update_check)
         AppUpdates.Status.Checking -> getString(R.string.update_checking)
         AppUpdates.Status.Current -> getString(R.string.update_current)
@@ -705,8 +739,7 @@ class SettingsActivity : TvActivity() {
             Translator.GEMINI.link, { Translator.GEMINI.key }, Translator::checkGemini),
     )
 
-    /** What checking a key on saving found, by service, with the key it tried. ponytail: for this page's life; persist it if a rejected key should still say so next time. */
-    private val checks = HashMap<String, Pair<String, Check>>()
+    private val checks = HashMap<String, Check>()
 
     /** One row per service: OK opens the sheet that takes its key. */
     private fun services(): List<Group> =
@@ -729,27 +762,25 @@ class SettingsActivity : TvActivity() {
     }
 
     private fun keyRow(s: Service) =
-        Option(s.name, text(s.help), value = { keyValue(s) }, note = { keyNote(s) }, sub = s.unlocks, warn = { outcome(s) == Check.REJECTED }) { askKey(s) }
+        Option(s.name, text(s.help), value = { keyValue(s) }, note = { keyNote(s) }, sub = s.unlocks, warn = { checks[s.id] == Check.REJECTED }) { askKey(s) }
 
     private fun askKey(s: Service) =
-        ask(getString(s.name), Settings.savedKey(s.id), s.link) { key, answer -> save(s, key, answer) }
-
-    private fun outcome(s: Service) = checks[s.id]?.takeIf { it.first == Settings.savedKey(s.id) }?.second
+        ask(getString(s.name), Settings.savedKey(s.id).isNotEmpty(), s.link) { key, answer -> save(s, key, answer) }
 
     /** Not set, being checked, refused, or the key's last four characters: enough to tell keys apart, never the key. */
     private fun keyValue(s: Service): CharSequence {
         val key = s.key()
         return when {
             key.isEmpty() -> getString(R.string.settings_key_none)
-            outcome(s) == Check.RUNNING -> getString(R.string.settings_key_checking)
-            outcome(s) == Check.REJECTED -> getString(R.string.settings_key_rejected)
-            else -> getString(R.string.settings_key_last, key.takeLast(4))
+            checks[s.id] == Check.RUNNING -> getString(R.string.settings_key_checking)
+            checks[s.id] == Check.REJECTED -> getString(R.string.settings_key_rejected)
+            else -> getString(R.string.settings_key_last, if (key.length > 4) key.takeLast(4) else "****")
         }
     }
 
     private fun keyNote(s: Service): CharSequence? = when {
         Settings.savedKey(s.id).isEmpty() -> if (s.key().isEmpty()) null else getString(R.string.settings_key_built)
-        else -> when (outcome(s)) {
+        else -> when (checks[s.id]) {
             Check.WORKS -> getString(R.string.settings_key_works)
             Check.REJECTED -> getString(R.string.settings_key_rejected_note)
             Check.UNREACHABLE -> getString(R.string.settings_key_unreachable, getString(s.name))
@@ -764,15 +795,16 @@ class SettingsActivity : TvActivity() {
      * row and its panel say what the try found, and so does the sheet on top of them ([answer]).
      */
     private fun save(s: Service, typed: String, answer: (CharSequence?, Boolean?) -> Unit) {
-        val key = typed.filter { it in '!'..'~' }
-        // Typed with the keyboard on Persian, nothing of it is a key: saving that would clear the one kept.
-        if (typed.isNotBlank() && key.isEmpty()) return answer(getString(R.string.key_page_bad), false)
-        Settings.saveKey(s.id, key)
+        val key = typed.trim()
+        if (key.any { it !in '!'..'~' }) return answer(getString(R.string.key_page_bad), false)
+        if (!Settings.saveKey(s.id, key)) return answer(getString(R.string.secure_storage_failed), false)
         if (key.isNotEmpty()) {
-            checks[s.id] = key to Check.RUNNING
+            checks[s.id] = Check.RUNNING
+            val session = Api.sessionId
             lifecycleScope.launch {
                 val works = try { s.check(key) } catch (e: IOException) { null }
-                checks[s.id] = key to when (works) {
+                if (Api.sessionId != session || Settings.savedKey(s.id) != key) return@launch
+                checks[s.id] = when (works) {
                     true -> Check.WORKS
                     false -> Check.REJECTED
                     null -> Check.UNREACHABLE
@@ -780,7 +812,10 @@ class SettingsActivity : TvActivity() {
                 refresh()
                 answer(keyNote(s), works)
             }
-        } else answer(null, null)
+        } else {
+            checks.remove(s.id)
+            answer(null, null)
+        }
         refresh()
     }
 
@@ -794,6 +829,15 @@ class SettingsActivity : TvActivity() {
             Option(R.string.sign_out, text(R.string.settings_sign_out_help), value = { if (signingOut) getString(R.string.settings_signing_out) else null },
                 icon = R.drawable.settings_ic_sign_out, danger = true) { askSignOut() }
         },
+        toggle(R.string.private_viewing, text(R.string.private_viewing_help), { Settings.privateViewing }, { enabled ->
+            Settings.privateViewing = enabled
+            if (enabled) {
+                val app = applicationContext
+                Api.scope.launch { WatchNext.clear(app) }
+            }
+        }),
+        toggle(R.string.settings_hide_spoilers, text(R.string.settings_hide_spoilers_help),
+            { Settings.hideSpoilers }, { Settings.hideSpoilers = it }),
     )))
 
     /** Who this TV is signed in as: the name's initial, the name, the plan's badge and the days left on it, red in the last week. */
@@ -868,20 +912,24 @@ class SettingsActivity : TvActivity() {
     private fun askSignOut() {
         if (signingOut) return
         val name = Api.user?.str("user_name") ?: getString(R.string.settings_account)
-        confirm(name, getString(R.string.sign_out_confirm), getString(R.string.sign_out)) { signOut() }
+        val services = keyed + translators
+        confirm(name, getString(R.string.sign_out_confirm), getString(R.string.sign_out)) {
+            if (services.none { Settings.savedKey(it.id).isNotEmpty() }) signOut()
+            else confirm(name, getString(R.string.remove_keys_question), getString(R.string.remove_keys),
+                secondary = getString(R.string.keep_keys), onSecondary = { signOut() }) {
+                services.forEach { Settings.saveKey(it.id, "") }
+                signOut()
+            }
+        }
     }
 
     private fun signOut() {
         signingOut = true
         refresh()
-        // Api.scope: Back out of Settings during the wait must not leave the TV signed in after all.
-        val app = applicationContext
-        Api.scope.launch {
-            // The server hears of it if it answers in time; a hanging VPN does not keep the TV signed in.
-            withTimeoutOrNull(5_000) { runCatching { Api.logout() } }
-            forgetSession(app)
-            app.startActivity(Intent(app, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        }
+        val previous = Api.token
+        forgetSession(applicationContext)
+        if (previous != null) Api.scope.launch { runCatching { Api.logout(previous) } }
+        startActivity(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     }
 
     // ---- Helpers. ----

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fa">
+    <string name="replace_key">کلید جدید را وارد کنید</string>
+    <string name="secure_storage_failed">ذخیرهٔ امن ممکن نشد. حسابتان را بررسی کنید و دوباره تلاش کنید.</string>
+    <string name="private_viewing">تماشای خصوصی</string>
+    <string name="private_viewing_help">از این پس پیشرفت تماشا در تلویزیون ذخیره و به ۳۰نما فرستاده نمی‌شود. ردیف پخش بعدی هم پنهان می‌شود. ۳۰نما همچنان درخواست‌های پخش را می‌بیند.</string>
+    <string name="remove_keys_question">کلیدهای سرویس‌ها را از این تلویزیون پاک می‌کنید؟ اگر بمانند، فقط وقتی دوباره وارد همین حساب شوید کار می‌کنند.</string>
+    <string name="remove_keys">حذف کلیدها و خروج</string>
+    <string name="keep_keys">نگه داشتن کلیدها و خروج</string>
+    <string name="translation_confirm">شروع ترجمه</string>
+    <string name="translation_stop">توقف ترجمه</string>
+    <string name="translation_confirm_cost">زیرنویس انگلیسی برای %1$s فرستاده شود؟ هزینهٔ تقریبی برای فیلم دوساعته %2$s دلار است. ترجمهٔ ذخیره‌شده دوباره هزینه ندارد.</string>
+    <string name="translation_confirm_free">زیرنویس برای %1$s فرستاده شود؟ تا سقف سهمیه رایگان است. پس از آن، برای فیلم دوساعته حدود %2$s دلار هزینه دارد.</string>
+    <string name="translation_stopped">ترجمه متوقف شد. بخش‌های کامل ذخیره شدند. درخواست‌های قبلی ممکن است هزینه داشته باشند.</string>
+</resources>

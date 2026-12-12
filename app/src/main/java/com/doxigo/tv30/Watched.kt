@@ -1,6 +1,7 @@
 package com.doxigo.tv30
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONObject
 
 // ---- Watched: which episodes this TV has seen, for their tiles. ----
@@ -17,10 +18,11 @@ import org.json.JSONObject
 object Watched {
     const val CAP = 2000
     private const val KEY = "files"
+    private const val RECORD = "file."
     /** Less than a minute in is a stray press, not a start: no bar for it. */
     const val STARTED = 60L
 
-    class Entry(val furthest: Long, val duration: Long, val done: Boolean) {
+    data class Entry(val furthest: Long, val duration: Long, val done: Boolean, val manual: Boolean = false) {
         /** The tile's bar: full once seen, else how far in, from a minute in and with a known length; null for none. */
         val progress: Float? get() = when {
             done -> 1f
@@ -44,44 +46,107 @@ object Watched {
     }
 
     /** [entry] as [id]'s, now the newest, the oldest past [CAP] dropped. */
-    fun put(history: LinkedHashMap<String, Entry>, id: String, entry: Entry) {
+    fun put(history: LinkedHashMap<String, Entry>, id: String, entry: Entry): String? {
         history.remove(id)
         history[id] = entry
-        while (history.size > CAP) history.remove(history.keys.first())
+        return if (history.size > CAP) history.keys.first().also { history.remove(it) } else null
     }
 
-    /** A line a file, oldest first: "id furthest duration 1" (0 not seen). */
-    fun encode(history: Map<String, Entry>) =
-        history.entries.joinToString("\n") { (id, e) -> "$id ${e.furthest} ${e.duration} ${if (e.done) 1 else 0}" }
+    /** Old versions stored the whole history as a single string, oldest first. */
+    internal fun legacy(text: String) = text.lineSequence().mapNotNull { line ->
+        val (id, at, duration, done) = line.split(' ').takeIf { it.size == 4 } ?: return@mapNotNull null
+        id to Entry(at.toLongOrNull() ?: 0, duration.toLongOrNull() ?: 0, done == "1")
+    }.toMap(LinkedHashMap())
 
-    fun decode(text: String?): LinkedHashMap<String, Entry> = LinkedHashMap<String, Entry>().apply {
-        for (line in text.orEmpty().lines()) {
-            val (id, furthest, duration, done) = line.split(' ').takeIf { it.size == 4 } ?: continue
-            put(id, Entry(furthest.toLongOrNull() ?: 0, duration.toLongOrNull() ?: 0, done == "1"))
+    internal fun encode(order: Long, entry: Entry) =
+        "$order ${entry.furthest} ${entry.duration} ${if (entry.done) 1 else 0} ${if (entry.manual) 1 else 0}"
+
+    internal fun restore(values: Map<String, *>): LinkedHashMap<String, Entry> {
+        val ordered = sortedMapOf<Long, Pair<String, Entry>>()
+        for ((key, value) in values) {
+            if (!key.startsWith(RECORD) || value !is String) continue
+            val (order, at, duration, done, manual) = value.split(' ').takeIf { it.size == 5 } ?: continue
+            val entry = Entry(at.toLongOrNull() ?: continue, duration.toLongOrNull() ?: continue, done == "1", manual == "1")
+            ordered[order.toLongOrNull() ?: continue] = key.removePrefix(RECORD) to entry
         }
+        return ordered.values.toMap(LinkedHashMap())
     }
 
-    /** Read once, then kept: every tile asks. Main thread only. */
+    /** After the initial read, only the main thread touches this map. */
     private var history: LinkedHashMap<String, Entry>? = null
+    private var sequence = 0L
 
     private fun prefs(context: Context) = context.getSharedPreferences("watched", Context.MODE_PRIVATE)
 
-    private fun history(context: Context) = history ?: decode(prefs(context).getString(KEY, null)).also { history = it }
+    @Synchronized
+    internal fun warm(context: Context, session: Long) {
+        if (Api.sessionId == session) history(context)
+    }
+
+    @Synchronized
+    private fun history(context: Context): LinkedHashMap<String, Entry> {
+        history?.let { return it }
+        val store = prefs(context)
+        val old = store.getString(KEY, null)
+        if (old == null) {
+            sequence = store.getLong("order", 0)
+            return restore(store.all).also { history = it }
+        }
+        val entries = legacy(old)
+        val edit = store.edit().remove(KEY)
+        for ((id, entry) in entries) edit.putString(RECORD + id, encode(++sequence, entry))
+        edit.putLong("order", sequence).apply()
+        history = entries
+        return entries
+    }
+
+    internal fun snapshot(context: Context, postId: Int) = Resume(HashMap(history(context)), prefs(context).getString("left.$postId", null))
 
     fun of(context: Context, file: JSONObject): Entry? = file.str("info", "file_id")?.let { history(context)[it] }
 
     /** Forgets everything: the history is the signed-in account's, kept on this TV. */
+    @Synchronized
     fun clear(context: Context) {
         history = LinkedHashMap()
+        sequence = 0
         prefs(context).edit().clear().apply()
     }
 
-    /** The player at [at] seconds into [file], [duration] long. */
-    fun record(context: Context, file: JSONObject, at: Long, duration: Long) {
+    // apply() queues disk writes in edit order, including clear() on sign-out.
+    private fun SharedPreferences.Editor.store(all: LinkedHashMap<String, Entry>, id: String, entry: Entry) {
+        put(all, id, entry)?.let { remove(RECORD + it) }
+        putString(RECORD + id, encode(++sequence, entry))
+    }
+
+    fun mark(context: Context, files: List<JSONObject>, done: Boolean) {
+        val all = history(context)
+        val edit = prefs(context).edit()
+        for (file in files) {
+            val id = file.str("info", "file_id") ?: continue
+            edit.store(all, id, Entry(0, all[id]?.duration ?: 0, done, manual = true))
+        }
+        edit.putLong("order", sequence).apply()
+    }
+
+    /** Keep the furthest point and, on this TV only, the exact point a title was left at. */
+    fun record(context: Context, file: JSONObject, at: Long, duration: Long, postId: Int? = null) {
         val id = file.str("info", "file_id") ?: return
         val all = history(context)
-        put(all, id, merge(all[id], at, duration, file.endMark))
-        prefs(context).edit().putString(KEY, encode(all)).apply()
+        val end = file.endMark
+        val entry = merge(all[id], at, duration, end)
+        val store = prefs(context)
+        val position = postId?.let {
+            val past = line(end, entry.duration)?.let { boundary -> at >= boundary } == true
+            "$id $at ${if (past) 1 else 0}".takeUnless { it == store.getString("left.$postId", null) }
+        }
+        if (entry == all[id] && position == null) return
+        val edit = store.edit()
+        if (entry != all[id]) {
+            edit.store(all, id, entry)
+            edit.putLong("order", sequence)
+        }
+        if (position != null) edit.putString("left.$postId", position)
+        edit.apply()
     }
 
     /**
@@ -90,6 +155,7 @@ object Watched {
      */
     fun seed(context: Context, files: List<JSONObject>, saved: JSONObject?) {
         val id = saved?.str("file_id") ?: return
+        if (Settings.privateViewing || history(context)[id]?.manual == true) return
         val file = files.firstOrNull { it.str("info", "file_id") == id } ?: return
         val at = saved.optLong("time").takeIf { it > 0 } ?: return
         val progress = saved.optDouble("progress") // NaN without it
@@ -98,19 +164,7 @@ object Watched {
     }
 
     /**
-     * Where this TV last left [postId]: [file], [at] seconds in, and whether that is past where the
-     * file counts as seen ([line]), as "id seconds 1" (0 short of it). The player writes it as it
-     * reports progress, after [record], which has the length.
-     */
-    // ponytail: a key per title ever played, a few bytes each; cap it as the history is if that ever matters.
-    fun leave(context: Context, postId: Int, file: JSONObject, at: Long) {
-        val id = file.str("info", "file_id") ?: return
-        val past = line(file.endMark, history(context)[id]?.duration ?: 0)?.let { at >= it } == true
-        prefs(context).edit().putString("left.$postId", "$id $at ${if (past) 1 else 0}").apply()
-    }
-
-    /**
-     * Whether this TV last left [postId] past its file's credits ([leave]): a film left there is
+     * Whether this TV last left [postId] past its file's credits ([record]): a film left there is
      * finished, and one started again is not. A point kept before that was written ("id seconds")
      * goes by whether its file was ever seen through.
      */
@@ -119,13 +173,34 @@ object Watched {
         return left.getOrNull(2)?.let { it == "1" } ?: (history(context)[left[0]]?.done == true)
     }
 
-    /** [resumePoint] for [postId]'s [files], the server's [saved] point against this TV's own. */
+    internal class Resume(private val entries: Map<String, Entry>, private val left: String?) {
+        operator fun get(file: JSONObject): Entry? = entries[file.str("info", "file_id")]
+
+        fun point(files: List<JSONObject>, saved: JSONObject?): Pair<Int, Long>? {
+            val ids = files.map { it.str("info", "file_id") }
+            val point = resumePoint(ids, saved, left)
+            val index = point?.first ?: 0
+            return if (entries[ids.getOrNull(index)]?.manual == true) index to 0L else point
+        }
+
+        fun start(files: List<JSONObject>, index: Int, seconds: Long): Pair<Int, Long> {
+            val file = files.getOrNull(index) ?: return index to seconds
+            val entry = get(file)
+            if (entry?.manual == true && entry.done) {
+                val next = (index + 1 until files.size).firstOrNull { get(files[it])?.done != true }
+                return (next ?: index) to 0L
+            }
+            val end = line(file.endMark, entry?.duration ?: 0)
+            return afterCredits(end, files.size, index, seconds) { get(files[it])?.done == true }
+        }
+    }
+
     fun resumePoint(context: Context, postId: Int, files: List<JSONObject>, saved: JSONObject?) =
-        resumePoint(files.map { it.str("info", "file_id") }, saved, prefs(context).getString("left.$postId", null))
+        Resume(history(context), prefs(context).getString("left.$postId", null)).point(files, saved)
 
     /**
      * Where a title picks up, as an index into its file [ids] and a second: the server's [saved]
-     * `continue_watching` or where this TV [left] it ("fileId seconds", then [leave]'s mark), whichever is further along (a
+     * `continue_watching` or where this TV [left] it ("fileId seconds", then [record]'s mark), whichever is further along (a
      * later file, else a later second); null with neither. The server's point lags: its times all
      * land on 30 s and episodes left part-way can come back at 0, so the TV's own exact point goes,
      * unless another device has since moved the title further on. A film has one file, so either
@@ -138,11 +213,8 @@ object Watched {
         return listOfNotNull(server, tv).maxWithOrNull(compareBy({ it.first }, { it.second }))
     }
 
-    /** Play's file and second ([upNext]) by this history: where each file counts as seen, and which were. */
     fun upNext(context: Context, files: List<JSONObject>, index: Int, seconds: Long) =
-        upNext(ends(context, files), index, seconds) { of(context, files[it])?.done == true }
-
-    private fun ends(context: Context, files: List<JSONObject>) = files.map { line(it.endMark, of(context, it)?.duration ?: 0) }
+        Resume(history(context), null).start(files, index, seconds)
 
     /**
      * The file of [postId]'s [files] it goes on to from where it was left ([nextFile]), the server's
@@ -150,6 +222,7 @@ object Watched {
      */
     fun next(context: Context, postId: Int, files: List<JSONObject>, saved: JSONObject?): JSONObject? {
         seed(context, files, saved)
-        return nextFile(resumePoint(context, postId, files, saved), ends(context, files)) { of(context, files[it])?.done == true }?.let(files::get)
+        val (index, seconds) = resumePoint(context, postId, files, saved) ?: return null
+        return upNext(context, files, index, seconds).first.takeIf { it != index }?.let(files::get)
     }
 }

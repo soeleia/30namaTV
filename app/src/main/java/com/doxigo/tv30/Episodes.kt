@@ -12,6 +12,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -38,6 +39,23 @@ import kotlin.math.max
 
 // ---- Episodes: a season's row on a series' title page. ----
 
+/** A file has a remote position immediately, but only needs its card when its row comes into view. */
+internal class EpisodeItem(val file: JSONObject, private val build: (JSONObject) -> Card) {
+    private var built: Card? = null
+    val ready get() = built != null
+    val card get() = built ?: build(file).also { built = it }
+}
+
+/** Before handing the rows to Leanback, prepare the landing range and the first visible one off-main. */
+internal fun prepareEpisodeCards(rows: List<List<EpisodeItem>>, landing: Int?) {
+    if (rows.sumOf { it.size } <= 150) {
+        rows.forEach { row -> row.forEach { it.card } }
+    } else {
+        landing?.let { rows[it].forEach { item -> item.card } }
+        if (landing != 0) rows.first().forEach { it.card }
+    }
+}
+
 /**
  * An entry of the `stream` answer's `hls` as its tile: the number set large, a real name when 30nama
  * has one (its names are nearly always «فصل 1 - قسمت 2», which the row and the number already say),
@@ -47,13 +65,17 @@ import kotlin.math.max
  * [art] (see [slice]) until a frame of the episode itself is on disk (EpisodeFrames), found by the
  * [file] it carries as its source.
  */
-fun Context.episodeCard(file: JSONObject, watching: JSONObject?, art: String? = null, onClick: () -> Unit): Card {
+fun Context.episodeCard(
+    file: JSONObject, watching: JSONObject?, art: String? = null, entry: Watched.Entry? = Watched.of(this, file),
+    hideSpoilers: Boolean = Settings.hideSpoilers, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
+): Card {
     // A name's own digits stay as written ("Part 2" in Persian digits would no longer read as Latin, and be set in Peyda).
-    val own = file.str("info", "episode_name")?.takeUnless { it.isGenericEpisode }?.unescaped()?.let { if (it.isLatin) it else it.localDigits() }
+    val seen = if (watching == null) entry else null
+    val own = if (hideSpoilers && seen?.done != true) null else file.str("info", "episode_name")
+        ?.takeUnless { it.isGenericEpisode }?.unescaped()?.let { if (it.isLatin) it else it.localDigits() }
     // ponytail: the credits mark stands in for the length (a minute or two short); TMDB's runtime if that bothers anyone.
     val minutes = file.str("options", "end")?.split(':')?.fold(0) { total, part -> total * 60 + (part.toIntOrNull() ?: 0) }
         ?.let { (it + 30) / 60 }?.takeIf { it > 0 }
-    val seen = if (watching == null) Watched.of(this, file) else null
     val left = seen?.minutesLeft
     return Card(
         own.orEmpty(),
@@ -67,6 +89,7 @@ fun Context.episodeCard(file: JSONObject, watching: JSONObject?, art: String? = 
         source = file,
         numeral = file.episodeNumber.toString().localDigits(),
         watched = seen?.done == true,
+        onLongClick = onLongClick,
         onClick = onClick,
     )
 }
@@ -117,7 +140,7 @@ class EpisodePresenter(private val owner: LifecycleOwner? = null) : Presenter() 
     }
 
     override fun onBindViewHolder(viewHolder: ViewHolder, item: Any?) {
-        val card = item as Card
+        val card = if (item is EpisodeItem) item.card else item as Card
         val view = viewHolder.view as EpisodeView
         view.numeral.text = card.numeral
         view.name.text = card.title
@@ -133,6 +156,8 @@ class EpisodePresenter(private val owner: LifecycleOwner? = null) : Presenter() 
             view.context.getString(R.string.episode_watched).takeIf { card.watched },
         ).joinToString(if (Api.language == "fa") "، " else ", ")
         view.job?.cancel()
+        view.setOnLongClickListener(card.onLongClick?.let { action -> View.OnLongClickListener { action(); true } })
+        view.isLongClickable = card.onLongClick != null
         view.dress(card.backdrop != null, card.watched)
         // The number back from its Persian digits, for where its cut of the art sits.
         val number = card.numeral?.mapNotNull(Char::digitToIntOrNull)?.fold(0) { n, digit -> n * 10 + digit } ?: 0
@@ -144,7 +169,10 @@ class EpisodePresenter(private val owner: LifecycleOwner? = null) : Presenter() 
             listener(onSuccess = { _, _ -> view.slice(pan(number, rtl)) })
         } else view.still.apply { dispose(); setImageDrawable(null) }
         // Saving data, frames already on disk still show; the rest keep the series' art.
-        frame(view, card.source, extract = owner != null && !Settings.saveData)
+        if (Settings.hideSpoilers && !card.watched) {
+            view.frame.dispose()
+            view.frame.setImageDrawable(null)
+        } else frame(view, card.source, extract = owner != null && !Settings.saveData)
         view.settle()
     }
 
@@ -178,12 +206,24 @@ class EpisodePresenter(private val owner: LifecycleOwner? = null) : Presenter() 
 
     override fun onUnbindViewHolder(viewHolder: ViewHolder) {
         val view = viewHolder.view as EpisodeView
+        view.setOnLongClickListener(null)
+        view.isLongClickable = false
         view.job?.cancel()
         for (image in listOf(view.still, view.frame)) image.apply { dispose(); setImageDrawable(null) }
     }
 }
 
 private class EpisodeView(context: Context) : FrameLayout(context) {
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (isLongClickable && event.isLongPress && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            cancelLongPress()
+            isPressed = false
+            return performLongClick()
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     val still = ImageView(context)
     /** The episode's own frame, over the art once it comes (see [real]). */
     val frame = ImageView(context)

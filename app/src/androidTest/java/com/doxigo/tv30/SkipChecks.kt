@@ -11,7 +11,6 @@ import android.widget.Button
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.PlayerMessage
 import androidx.media3.exoplayer.source.SilenceMediaSource
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -30,10 +29,10 @@ object SkipChecks {
         val originalAutoplay = Settings.autoplay
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         val fixture = """{"success":true,"result":{"info":{"title":{"english":"Skip check"}},"hls":[
-            {"info":{"file_id":"first","season":1,"episode_number":1},"file":{},"options":{"intro_start":"00:00:00","intro_end":"00:00:20","previously_start":"00:00:30","previously_end":"00:00:40","end":"00:00:50"}},
-            {"info":{"file_id":"next","season":1,"episode_number":2},"file":{}}
+            {"info":{"file_id":"first","season":1,"episode_number":1},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"},"options":{"intro_start":"00:00:00","intro_end":"00:00:20","previously_start":"00:00:30","previously_end":"00:00:40","end":"00:00:50"}},
+            {"info":{"file_id":"next","season":1,"episode_number":2},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"}}
         ]}}"""
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = silentPlayerClient().addInterceptor { chain ->
             check(chain.request().url.pathSegments.last() == "stream")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(fixture.toResponseBody()).build()

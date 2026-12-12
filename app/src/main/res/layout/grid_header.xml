@@ -54,6 +54,15 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/filter_presets"
+            style="@style/Widget.App.Button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/button_gap"
+            android:text="@string/filter_presets"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/grid_sort"
             style="@style/Widget.App.Button.Icon"
             android:layout_width="wrap_content"

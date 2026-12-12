@@ -21,7 +21,9 @@ import androidx.leanback.widget.OnItemViewSelectedListener
 import androidx.leanback.widget.TitleViewAdapter
 import androidx.leanback.widget.VerticalGridPresenter
 import androidx.leanback.widget.VerticalGridView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -142,10 +144,38 @@ class GridFragment : VerticalGridSupportFragment() {
         // The title bar's orb doubles as the sort button.
         setOnSearchClickedListener { chooseSort() }
         pager.reset()
+        if (group != null) observeList(group)
         // The choices come once a run (per language), beside the first page.
         if (type != null) lifecycleScope.launch {
             choices = runCatching { FilterChoices.load() }.getOrNull() ?: return@launch
             showFilters(reveal = true)
+        }
+    }
+
+    private fun observeList(group: String) {
+        var revision = Library.changes
+        val removed = mutableSetOf<Int>()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Library.revision.collect { next ->
+                    if (next == revision || !Library.ready) return@collect
+                    revision = next
+                    val items = pager.adapter
+                    val gone = (0 until items.size()).mapNotNull { (items[it] as? Card)?.source?.titleId }
+                        .filterNot { Library.has(group, it) }.toSet()
+                    if (removed.any { Library.has(group, it) }) {
+                        // The open sheet added a title back. Only the server knows its new sort position.
+                        removed.clear()
+                        hideEmpty()
+                        showCount(null)
+                        pager.reset()
+                    } else if (gone.isNotEmpty()) {
+                        removed.addAll(gone)
+                        showCount(total?.minus(gone.size)?.takeIf { it > 0 })
+                        pager.removeFromList(gone)
+                    }
+                }
+            }
         }
     }
 
@@ -164,10 +194,6 @@ class GridFragment : VerticalGridSupportFragment() {
         view.findViewById<VerticalGridView>(androidx.leanback.R.id.browse_grid)?.let { grid ->
             (grid.layoutParams as? android.widget.FrameLayout.LayoutParams)?.gravity = android.view.Gravity.START or android.view.Gravity.TOP
             grid.verticalSpacing = (POSTER_GRID_ROW_SPACING_DP * resources.displayMetrics.density).toInt()
-            // Lay out and attach about a row beyond each edge: Coil only loads into attached
-            // views, so the next row's posters download before they scroll in (RecyclerView's
-            // prefetch binds without attaching, so it cannot do this).
-            grid.prefetchAttachedRows()
         }
         if (genreMenu) {
             view.findViewById<View>(R.id.grid_sort)?.visibility = View.GONE
@@ -183,6 +209,7 @@ class GridFragment : VerticalGridSupportFragment() {
     /** Coming back to the page (from a title, say) while the titles didn't come asks again on its own. */
     override fun onStart() {
         super.onStart()
+        view?.findViewById<VerticalGridView>(androidx.leanback.R.id.browse_grid)?.prefetchAttachedRows()
         if (failed) retry()
     }
 
@@ -221,6 +248,10 @@ class GridFragment : VerticalGridSupportFragment() {
         val bar = view?.findViewById<View>(R.id.grid_filters) ?: return
         val choices = choices ?: return
         val fa = Api.language == "fa"
+        view?.findViewById<Button>(R.id.filter_presets)?.apply {
+            visibility = View.VISIBLE
+            setOnClickListener { savedFilters(this, choices) }
+        }
         fun Button.show(kind: Int, chosen: String?, unset: String = getString(kind), pick: () -> Unit) {
             text = chosen ?: unset
             contentDescription = if (chosen == null) getString(kind) else dotted(getString(kind), chosen)
@@ -228,27 +259,27 @@ class GridFragment : VerticalGridSupportFragment() {
             setOnClickListener { pick() }
         }
         val genre = bar.findViewById<Button>(R.id.filter_genre)
-        genre.show(R.string.filter_genre, choices.genres.nameOf(filter.genre)) {
+        genre.show(R.string.filter_genre, choices.genres.nameOf(filter.genre) ?: filter.genre) {
             pick(genre, R.string.filter_genre, R.string.filter_all_genres, choices.genres, filter.genre) { filter.copy(genre = it) }
         }
         val country = bar.findViewById<Button>(R.id.filter_country)
-        country.show(R.string.filter_country, choices.countries.nameOf(filter.country)) {
+        country.show(R.string.filter_country, choices.countries.nameOf(filter.country) ?: filter.country) {
             pick(country, R.string.filter_country, R.string.filter_all_countries, choices.countries, filter.country) { filter.copy(country = it) }
         }
         val language = bar.findViewById<Button>(R.id.filter_language)
-        language.visibility = if (choices.languages.isEmpty()) View.GONE else View.VISIBLE
-        language.show(R.string.filter_language, choices.languages.nameOf(filter.language)) {
+        language.visibility = if (choices.languages.isEmpty() && filter.language == null) View.GONE else View.VISIBLE
+        language.show(R.string.filter_language, choices.languages.nameOf(filter.language) ?: filter.language) {
             pick(language, R.string.filter_language, R.string.filter_all_languages, choices.languages, filter.language) { filter.copy(language = it) }
         }
         val score = bar.findViewById<Button>(R.id.filter_score)
         val scores = choices.scores.map { FilterOption(Filter.scoreLabel(it, fa), it) }
         // Unset, its kind in one word in either language.
-        score.show(R.string.sort_imdb, scores.nameOf(filter.score), unset = "IMDb") {
+        score.show(R.string.sort_imdb, filter.score?.let { Filter.scoreLabel(it, fa) }, unset = "IMDb") {
             pick(score, R.string.sort_imdb, R.string.filter_any_score, scores, filter.score) { filter.copy(score = it) }
         }
         val decade = bar.findViewById<Button>(R.id.filter_decade)
         val decades = choices.decades.map { FilterOption(getString(R.string.filter_decade_value, it.toString().localDigits()), it) }
-        decade.show(R.string.filter_decade, decades.nameOf(filter.decade)) {
+        decade.show(R.string.filter_decade, filter.decade?.let { getString(R.string.filter_decade_value, it.toString().localDigits()) }) {
             pick(decade, R.string.filter_decade, R.string.filter_any_decade, decades, filter.decade) { filter.copy(decade = it) }
         }
         val clear = bar.findViewById<View>(R.id.filter_clear)
@@ -267,6 +298,32 @@ class GridFragment : VerticalGridSupportFragment() {
             if (reveal) {
                 bar.alpha = 0f
                 bar.animate().alpha(1f).setInterpolator(Motion.easeOut).setDuration(Motion.ENTER).start()
+            }
+        }
+    }
+
+    private fun savedFilters(button: View, choices: FilterChoices) {
+        val type = type ?: return
+        val activity = requireActivity()
+        val saved = SavedFilters.load(activity, type)
+        if (saved.isEmpty() && filter.isEmpty) return activity.toast(getString(R.string.filter_save_hint))
+        val options = saved.map { preset ->
+            dotted(
+                choices.genres.nameOf(preset.genre) ?: preset.genre,
+                choices.countries.nameOf(preset.country) ?: preset.country,
+                choices.languages.nameOf(preset.language) ?: preset.language,
+                preset.score?.let { Filter.scoreLabel(it, Api.language == "fa") },
+                preset.decade?.let { getString(R.string.filter_decade_value, it.toString().localDigits()) },
+            )
+        }.toMutableList()
+        val at = saved.indexOf(filter)
+        if (!filter.isEmpty) options.add(getString(if (at < 0) R.string.filter_save else R.string.filter_unsave))
+        activity.choose(getString(R.string.filter_presets), options, at) { which ->
+            if (which < saved.size) {
+                filter(saved[which], button)
+            } else {
+                SavedFilters.save(activity, type, if (at < 0) listOf(filter) + saved else saved - filter)
+                activity.toast(getString(if (at < 0) R.string.filter_saved else R.string.filter_unsaved))
             }
         }
     }
@@ -388,6 +445,7 @@ class GridHeader(context: Context, attrs: AttributeSet?) : LinearLayout(context,
     override fun focusSearch(focused: View?, direction: Int): View? {
         // Asked by a child passing the search up, so [focused] is in the bar.
         if (direction == FOCUS_DOWN || focused == null) return super.focusSearch(focused, direction)
+        if (direction == FOCUS_UP && (focused.parent as? View)?.id == R.id.grid_filters) return findViewById(R.id.grid_sort)
         return FocusFinder.getInstance().findNextFocus(this, focused, direction)
             ?: if (direction == FOCUS_UP) focused else super.focusSearch(focused, direction)
     }

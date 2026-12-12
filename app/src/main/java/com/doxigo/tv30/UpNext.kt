@@ -12,11 +12,13 @@ import org.json.JSONObject
  * restarts a finished title; anywhere else, the saved point stands. The player and the title page's
  * Play both go by it, so they agree.
  */
-fun upNext(ends: List<Long?>, resumeIndex: Int, resumeSeconds: Long, seen: (Int) -> Boolean = { false }): Pair<Int, Long> {
-    val end = ends.getOrNull(resumeIndex)
+fun upNext(ends: List<Long?>, resumeIndex: Int, resumeSeconds: Long, seen: (Int) -> Boolean = { false }): Pair<Int, Long> =
+    afterCredits(ends.getOrNull(resumeIndex), ends.size, resumeIndex, resumeSeconds, seen)
+
+internal fun afterCredits(end: Long?, count: Int, resumeIndex: Int, resumeSeconds: Long, seen: (Int) -> Boolean): Pair<Int, Long> {
     if (end == null || resumeSeconds < end) return resumeIndex to resumeSeconds
-    val next = (resumeIndex + 1 until ends.size).firstOrNull { !seen(it) } ?: (resumeIndex + 1)
-    return if (next < ends.size) next to 0L else resumeIndex to 0L
+    val next = (resumeIndex + 1 until count).firstOrNull { !seen(it) } ?: (resumeIndex + 1)
+    return if (next < count) next to 0L else resumeIndex to 0L
 }
 
 /**

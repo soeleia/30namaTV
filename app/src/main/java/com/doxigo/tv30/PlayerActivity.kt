@@ -105,6 +105,9 @@ class PlayerActivity : TvActivity() {
     }
 
     companion object {
+        @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+        internal var testMediaSource: (() -> androidx.media3.exoplayer.source.MediaSource)? = null
+
         /** [title]: what the controls show beside its name (poster, score, year); the `stream` answer carries none of it. */
         fun intent(context: Context, id: Int, free: Boolean, fileId: String? = null, title: JSONObject? = null): Intent =
             Intent(context, PlayerActivity::class.java).putExtra("id", id).putExtra("free", free).putExtra("file", fileId)
@@ -146,6 +149,7 @@ class PlayerFragment : VideoSupportFragment() {
         DefaultBandwidthMeter.Builder(requireContext()).setInitialBitrateEstimate(prefs.getLong("bandwidth", INITIAL_ESTIMATE)).build()
     }
 
+    private val sessionId = Api.sessionId
     private var postId = 0
     /** The title as the screen that opened this one had it (Titles.playerFacts): its poster, score and year. */
     private var facts = JSONObject()
@@ -264,7 +268,7 @@ class PlayerFragment : VideoSupportFragment() {
     private fun readAhead() {
         prefetching?.cancel()
         prefetching = lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) { Buffering.prefetch(requireContext(), player, ::upcoming) }
+            repeatOnLifecycle(Lifecycle.State.STARTED) { Buffering.prefetch(requireContext(), player, bandwidth, ::upcoming) }
         }
     }
 
@@ -487,6 +491,10 @@ class PlayerFragment : VideoSupportFragment() {
         val loaded = kept?.let { Result.success(it) } ?: runCatching { Api.stream(postId, free) }.onFailure { if (it is CancellationException) throw it }
         answeredMs = SystemClock.elapsedRealtime() - openedAt
         val context = context ?: return // left while loading
+        if (sessionId != Api.sessionId) {
+            requireActivity().finish()
+            return
+        }
         // A notice here would close with the player: the page beneath says why (parting).
         val stream = loaded.getOrElse {
             parting = context.errorText(it)
@@ -539,6 +547,18 @@ class PlayerFragment : VideoSupportFragment() {
     }
 
     private fun play(next: JSONObject, positionMs: Long) {
+        val variants = qualities(next)
+        val selected = pickQuality(variants)
+        if (playlist(next, variants.getOrNull(selected)) == null) {
+            if (file == null) {
+                parting = getString(R.string.player_no_files)
+                requireActivity().finish()
+            } else {
+                requireContext().toast(getString(R.string.player_no_files))
+                if (player.playbackState == Player.STATE_ENDED) leave()
+            }
+            return
+        }
         report()
         // Subtitles found for the last file were for it alone, and so was its search page.
         finds.cancel()
@@ -553,8 +573,8 @@ class PlayerFragment : VideoSupportFragment() {
         startOverMs = positionMs.takeIf { it >= Watched.STARTED * 1000 } ?: 0L
         if (::panel.isInitialized && panel.shows(findPage)) panel.back()
         reportedAt = -1
-        qualities = qualities(next)
-        quality = pickQuality(qualities)
+        qualities = variants
+        quality = selected
         seedTimings(next)
         val info = next.optJSONObject("info")
         val season = info?.optInt("season") ?: 0
@@ -597,14 +617,14 @@ class PlayerFragment : VideoSupportFragment() {
         else DateFormat.getTimeFormat(requireContext()).format(Date(ms))
 
     /** A file's qualities: each a label, and a playlist per audio variant. */
-    private fun qualities(f: JSONObject) = (f.obj("file")?.opt("m3u8") as? org.json.JSONArray).objects()
+    private fun qualities(f: JSONObject) = Playlists.variants(f)
 
     /** Among [qualities]' own labels, the one the panel picked for this viewing, else Settings', none taller than this TV decodes. */
     private fun pickQuality(qualities: List<JSONObject>) =
         Settings.pickQuality(qualities.map { it.str("label") }, chosenQuality ?: Settings.quality, Decoders.maxHeight)
 
     /** [f]'s playlist in quality [q] and the audio picked; the file's own when it lists no qualities. */
-    private fun playlist(f: JSONObject, q: JSONObject?) = q?.str(chosenAudio ?: Settings.audio) ?: q?.str("default") ?: f.str("file", "m3u8")
+    private fun playlist(f: JSONObject, q: JSONObject?) = Playlists.url(f, q, chosenAudio ?: Settings.audio)
 
     /** [f]'s own subtitles, an srt or vtt URL per language, each known by its language. */
     private fun ownSubtitles(f: JSONObject) = f.obj("file", "subtitle")?.let { subs ->
@@ -625,9 +645,10 @@ class PlayerFragment : VideoSupportFragment() {
      */
     private fun setSource(positionMs: Long, play: Boolean = player.playWhenReady) {
         val f = file ?: return
-        val url = playlist(f, qualities.getOrNull(quality)) ?: return
+        val url = playlist(f, qualities.getOrNull(quality)) ?: return showNote(getString(R.string.player_no_files), action = ::refresh)
         val subtitles = ownSubtitles(f) + finds.added.values
-        player.setMediaItem(
+        val fixture = if (BuildConfig.DEBUG) PlayerActivity.testMediaSource?.invoke() else null
+        if (fixture != null) player.setMediaSource(fixture, positionMs) else player.setMediaItem(
             MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8).setSubtitleConfigurations(subtitles)
                 .setMediaMetadata(session.metadata).build(),
             positionMs,
@@ -672,22 +693,18 @@ class PlayerFragment : VideoSupportFragment() {
      * credits, or to the end where autoplay moves on, is marked seen. The server hears the mark.
      */
     private fun report() {
+        if (Settings.privateViewing || sessionId != Api.sessionId) return
         val f = file ?: return
         val seconds = player.currentPosition / 1000
         val duration = player.duration.takeIf { it > 0 }?.div(1000) ?: return
         if (seconds <= 0) return
         reportedAt = seconds
         context?.let {
-            Watched.record(it, f, seconds, duration)
-            Watched.leave(it, postId, f, seconds)
+            Watched.record(it, f, seconds, duration, postId)
         }
         val mark = Api.progressMark(seconds)
         if (mark <= 0 || Api.user?.optBoolean("user_allowed_to_stream") != true) return
-        Api.scope.launch {
-            runCatching {
-                Api.observer(postId, f.obj("info")?.opt("file_id"), Api.user?.opt("user_id"), mark, duration, f.obj("options")?.opt("token"))
-            }
-        }
+        ProgressSync.send(postId, f, mark, duration)
     }
 
     // ---- Playback that stopped: the `stream` answer asked for again when its signatures have died,
@@ -772,7 +789,7 @@ class PlayerFragment : VideoSupportFragment() {
             val fresh = asked.getOrNull()?.optJSONArray("hls").objects()
             val id = file?.str("info", "file_id")
             val now = fresh.firstOrNull { id != null && it.str("info", "file_id") == id }
-            if (now == null) {
+            if (now == null || !Playlists.playable(now)) {
                 progressBarManager.hide()
                 return@launch showNote(asked.exceptionOrNull()?.let(context::errorText) ?: getString(R.string.player_no_files), action = ::refresh)
             }
@@ -1364,7 +1381,6 @@ class PlayerFragment : VideoSupportFragment() {
                 Choice(getString(R.string.subtitle_find), null) { findSubtitles() }.takeIf { wanted() != null },
                 Translator.model?.takeIf { canTranslate() }?.let { model ->
                     Choice(getString(R.string.subtitle_translate), null, translateDetail(model)) {
-                        translate()
                         panel.push(translatePage)
                     }
                 },
@@ -1423,6 +1439,7 @@ class PlayerFragment : VideoSupportFragment() {
         return getString(R.string.playback_diagnostic_values, size ?: unknown, rate ?: unknown,
             player.totalBufferedDuration / 1000, preview.decoderName ?: unknown, counters?.droppedBufferCount?.toString()?.localDigits() ?: unknown) +
             "\n" + timings(unknown) +
+            "\n" + Buffering.connectionNote(requireContext(), player) +
             lastError?.let { "\n" + getString(R.string.playback_last_error, it) }.orEmpty()
     }
 
@@ -1706,13 +1723,27 @@ class PlayerFragment : VideoSupportFragment() {
         val model = Translator.model ?: return Page(title, emptyList())
         finds.untranslated?.let { error ->
             val again = Choice(getString(R.string.subtitle_translate_again), false) {
-                translate()
+                finds.untranslated = null
                 panel.refresh()
             }
             return Page(title, listOf(listOf(Group(null, listOf(again)))), note = translateError(error, model))
         }
+        if (finds.translating == null) {
+            val cost = String.format(Locale.US, "%.2f", model.cents / 100.0)
+                .let { if (Api.language == "fa") it.replace('.', '٫').persianDigits() else it }
+            val note = getString(if (model.free) R.string.translation_confirm_free else R.string.translation_confirm_cost, model.name, cost)
+            val cancel = Choice(getString(R.string.sheet_cancel), null) { panel.back() }
+            val start = Choice(getString(R.string.translation_confirm), null) { translate(); panel.refresh() }
+            return Page(title, listOf(listOf(Group(null, listOf(cancel, start)))), note = note)
+        }
         val watch = Choice(getString(R.string.subtitle_translate_watch), false, getString(R.string.subtitle_translate_wait)) { panel.close(controls = false) }
-        return Page(title, listOf(listOf(Group(null, listOf(watch)))), note = finds.translating, busy = true)
+        val stop = Choice(getString(R.string.translation_stop), null) {
+            finds.translation?.cancel()
+            finds.translating = null
+            panel.back()
+            requireContext().toast(getString(R.string.translation_stopped))
+        }
+        return Page(title, listOf(listOf(Group(null, listOf(watch, stop)))), note = finds.translating, busy = true)
     }
 
     /**
@@ -1722,7 +1753,9 @@ class PlayerFragment : VideoSupportFragment() {
      * who went back to the film is told in a notice either way.
      */
     private fun translate() {
+        if (sessionId != Api.sessionId) return
         val model = Translator.model ?: return
+        val key = model.provider.key
         val finds = finds
         if (finds.translation?.isActive == true) return
         finds.untranslated = null
@@ -1734,8 +1767,8 @@ class PlayerFragment : VideoSupportFragment() {
                 if (lines.isEmpty()) throw Subtitles.Unreadable()
                 val context = requireContext()
                 showTranslating(finds, 0f)
-                val made = Translator.subtitle(File(context.cacheDir, "subtitles"), File(context.filesDir, "subtitle-work"),
-                    model, lines, about()) { showTranslating(finds, it) }
+                val made = Translator.subtitle(File(context.filesDir, "translations"), File(context.filesDir, "subtitle-work"),
+                    model, lines, about(), key = key, previousCache = File(context.cacheDir, "subtitles")) { showTranslating(finds, it) }
                 source to made
             }.onFailure { if (it is CancellationException) throw it }
             finds.translating = null

@@ -42,6 +42,8 @@ Keys compiled into an APK can be extracted, so don't share an APK built with you
 python3 scripts/tv-checks.py --serial emulator-5556
 ```
 
+For read-only measurements on a real TV, use [tv-benchmark.py](docs/performance.md#measure-an-existing-install). It collects memory, UI frame times, media-session states and startup history where supported.
+
 Give `--serial` your disposable emulator's serial (`emulator-5556` here; `adb devices` lists them), never an emulator or TV you are signed in on: the suites replace local preferences and use mocked account data, and the runner refuses physical devices. `--check <name>` reruns one suite. `--release <apk>` then replaces the debug build with that release APK and verifies that a focused guest poster opens the matching Details page with the D-pad, which is how CI catches a crash only the R8-shrunk build has. Output, logcat and screenshots go to `app/build/reports/tv-checks/`.
 
 The suites cover startup and request cancellation, the motion logo, player controls and seeking, subtitle layout and direction, Make Persian subtitles, resume and Start from the beginning, watched episodes, removing from Continue Watching, poster captions in English, My Lists, search and the Persian keyboard, the genre page, catalogue filters, the updater (with home's notice and the Settings dot) and trailers. [docs/testing.md](docs/testing.md) has the details and the manual checklist for a physical TV.

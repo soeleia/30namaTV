@@ -5,10 +5,13 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.SystemClock
 import android.webkit.WebSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -61,11 +64,21 @@ object Api {
 
     /** For fire-and-forget calls that must outlive the screen that made them (progress reports). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        private set
+    @Volatile var sessionId = 0L
+        private set
+    private lateinit var secrets: SecretStore
+    @Volatile var accountId: String? = null
+        private set
     private var lastDiscovery = 0L
 
     fun init(context: Context) {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences("api", Context.MODE_PRIVATE)
+        secrets = SecretStore(prefs)
+        secrets.migrate("token")
+        accountId = if (loggedIn) user?.str("user_id") else null
         http = OkHttpClient.Builder()
             .addNetworkInterceptor { chain ->
                 val request = chain.request()
@@ -90,8 +103,23 @@ object Api {
         private set(v) = prefs.edit().putString("endpoint", v).apply()
 
     var token: String?
-        get() = prefs.getString("token", null)
-        set(v) = prefs.edit().putString("token", v).apply()
+        get() = secrets.read("token")
+        set(value) { check(changeSession(value)) }
+
+    @Synchronized
+    fun changeSession(value: String?): Boolean {
+        if (value != null && value == token) return true
+        if (!secrets.save("token", value)) return false
+        sessionId++
+        user = null
+        kept = null
+        accountScope.cancel()
+        accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        Library.clear()
+        ProgressSync.clear()
+        Settings.forgetDecrypted()
+        return true
+    }
 
     /** "fa" or "en": picks the language of titles and genres the server returns, and of the UI. */
     var language: String
@@ -101,7 +129,10 @@ object Api {
     /** Last `user` result, so the UI knows who is signed in before the network answers. */
     var user: JSONObject?
         get() = prefs.getString("user", null)?.let(::JSONObject)
-        set(v) = prefs.edit().putString("user", v?.toString()).apply()
+        set(v) {
+            accountId = v?.str("user_id")
+            prefs.edit().putString("user", v?.toString()).apply()
+        }
 
     val loggedIn get() = !token.isNullOrEmpty()
 
@@ -222,20 +253,27 @@ object Api {
         // episode and moved real progress. `adb shell setprop debug.lily.readonly 1` makes a debug
         // build pretend every account write succeeded; release builds always write.
         if (isWrite(action, params) && BuildConfig.DEBUG && readOnly()) return JSONObject().put("success", true)
+        val session = sessionId
         val once = sendsOnce(action, params)
         var host = endpoint
-        return try {
-            post(action, params, background, retries = 2, once) { host = it }
+        val result = try {
+            post(session, action, params, background, retries = 2, once) { host = it }
         } catch (e: IOException) {
             // What the official app does when a request gives up: find a host that answers. A write
             // that may have landed moves the calls after it but is not sent again.
-            if (movesHost(e) && rediscover(host) && (!once || unsent(e))) post(action, params, background, retries = 1, once) else throw e
+            if (movesHost(e) && rediscover(host) && (!once || unsent(e))) post(session, action, params, background, retries = 1, once) else throw e
         }
+        checkSession(session)
+        return result
+    }
+
+    private fun checkSession(session: Long) {
+        if (sessionId != session) throw CancellationException("Session changed")
     }
 
     /** Each turn asks [endpoint] afresh: a call that queued while another moved host follows it. */
     private suspend fun post(
-        action: String, params: Array<out Pair<String, Any?>>, background: Boolean, retries: Int, once: Boolean,
+        session: Long, action: String, params: Array<out Pair<String, Any?>>, background: Boolean, retries: Int, once: Boolean,
         sentTo: (String) -> Unit = {},
     ): JSONObject {
         var failures = 0
@@ -245,7 +283,11 @@ object Api {
                 return gate.pass(background) {
                     val host = endpoint.also(sentTo)
                     try {
-                        postOnce(host, action, params)
+                        val auth = synchronized(this@Api) {
+                            checkSession(session)
+                            token
+                        }
+                        postOnce(host, action, params, auth)
                     } catch (e: Throttled) {
                         // Every call waits, not just this one: the limit counts them all. Set before
                         // this turn ends, so the next in line does not walk into the same refusal.
@@ -276,7 +318,7 @@ object Api {
         }
     }
 
-    private suspend fun postOnce(host: String, action: String, params: Array<out Pair<String, Any?>>): JSONObject {
+    private suspend fun postOnce(host: String, action: String, params: Array<out Pair<String, Any?>>, auth: String? = null): JSONObject {
         require(host in HOSTS)
         val request = Request.Builder()
             .url("$host/action/$action")
@@ -285,20 +327,31 @@ object Api {
             .header("c-version-number", SDK_VERSION)
             .header("c-language", language)
             .header("user-agent", userAgent)
-            .apply { if (action != "test") token?.takeIf { it.isNotEmpty() }?.let { header("c-token", it) } }
+            .apply { auth?.takeIf { it.isNotEmpty() }?.let { header("c-token", it) } }
             .build()
-        return http.newCall(request).await().use { response ->
-            if (response.header("cf-mitigated") != null) throw Challenged(host)
-            // home_stream alone is ~300 KB of JSON: parse it off the main thread.
-            withContext(Dispatchers.IO) {
-                val text = response.body?.string().orEmpty()
-                if (BuildConfig.DEBUG) dump(action, text)
-                // `observer` answers 200 with no body at all.
-                if (text.isBlank() && response.isSuccessful) return@withContext JSONObject().put("success", true)
-                runCatching { JSONObject(text) }.getOrNull()?.takeIf { response.code != 429 }
-                    ?: throw notJson(response.code, response.header("Retry-After"), text, action)
-            }
+        return http.newCall(request).readAnswer {
+            if (it.header("cf-mitigated") != null) throw Challenged(it.request.url.host)
+            parseAnswer(it.code, it.header("Retry-After"), it.body?.string().orEmpty(), action)
         }
+    }
+
+    // Cancellation must still reach the socket while a response body is being read.
+    internal suspend fun <T> Call.readAnswer(consume: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching { response.use(consume) })
+            }
+        })
+    }
+
+    internal fun parseAnswer(code: Int, retryAfter: String?, text: String, action: String): JSONObject {
+        if (code == 429) throw notJson(code, retryAfter, text, action)
+        if (text.isBlank() && code in 200..299) return JSONObject().put("success", true)
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: throw notJson(code, retryAfter, text, action)
+        if (code !in 200..299 && json.opt("success") != false) throw IOException("HTTP $code")
+        return json
     }
 
     /**
@@ -367,14 +420,12 @@ object Api {
     // 30nama answers with `msg` (often JSON null, which optString would read as "null").
     private fun JSONObject.message(): String? = str("msg") ?: str("message") ?: str("result", "message")
 
-    private fun dump(action: String, text: String) = runCatching {
-        val dir = appContext.filesDir.resolve("dump").apply { mkdirs() }
-        dir.resolve("$action.json").writeText(text)
-    }
-
     // The actions the official TV app uses, named and shaped exactly as it sends them.
     suspend fun user() = call("user")
-    suspend fun logout() = call("logout")
+    suspend fun logout(previous: String) {
+        if (BuildConfig.DEBUG && readOnly()) return
+        withTimeout(5_000) { postOnce(endpoint, "logout", emptyArray(), previous) }
+    }
     suspend fun qrCode() = result("qrlogin_code")
     suspend fun qrLogin(code: String) = call("qrlogin_login", "auth_code" to code)
     suspend fun home() = result("home_stream") as JSONObject
@@ -431,8 +482,9 @@ object Api {
     suspend fun observer(postId: Int, fileId: Any?, userId: Any?, time: Long, duration: Long, token: Any?) =
         call("observer", "post_id" to postId, "file_id" to fileId, "user_id" to userId, "time" to time, "duration" to duration, "token" to token)
     suspend fun myLists() = result("user_mylist") as JSONObject
-    suspend fun userList(group: String, page: Int, orderBy: String) =
-        result("user_list", "action" to "list", "group" to group, "page" to page, "orderby" to orderBy, "order" to "DESC") as JSONObject
+    suspend fun userList(group: String, page: Int, orderBy: String, background: Boolean = false) =
+        result("user_list", "action" to "list", "group" to group, "page" to page, "orderby" to orderBy, "order" to "DESC",
+            background = background) as JSONObject
     /** Flips [postId]'s membership of [group]. An answer that says no outright is a failure; one that says nothing is taken as done. */
     suspend fun toggleList(group: String, postId: Int) =
         call("user_list", "action" to "add", "group" to group, "post_id" to postId).also {
@@ -444,15 +496,20 @@ object Api {
 object Library {
     val GROUPS = listOf("favorite", "watchlist", "notify")
     private val ids = HashMap<String, MutableSet<Int>>()
-    private var loaded = false
+    private val lock = Mutex()
+    var ready = false
+        private set
+    suspend fun ensureLoaded() = lock.withLock { if (!ready) fetch() }
 
-    suspend fun load() {
+    suspend fun load() = lock.withLock { fetch() }
+
+    private suspend fun fetch() {
         val lists = Api.myLists()
         for (group in GROUPS) {
             val posts = lists.optJSONObject(group)?.optJSONArray("post")
             ids[group] = (0 until (posts?.length() ?: 0)).mapTo(HashSet()) { posts!!.optInt(it) }
         }
-        loaded = true
+        ready = true
     }
 
     fun has(group: String, id: Int) = ids[group]?.contains(id) == true
@@ -461,31 +518,30 @@ object Library {
      * Toggles the server has taken, so home refetches its My List row only after one. Counted once
      * the server answers: a row fetched before then would come back without the change.
      */
-    var changes = 0
-        private set
+    private val changesFlow = MutableStateFlow(0)
+    val revision = changesFlow.asStateFlow()
+    val changes get() = revision.value
 
-    /**
-     * Flips locally first, as the official app does, then tells the server. The server's call flips
-     * too, so it only goes out once the lists are known (a title already in one would be taken out
-     * while the page showed it added), and a flip the server did not take is undone: by asking
-     * what it holds, as a lost answer may have landed, else by flipping back.
-     */
-    suspend fun toggle(group: String, id: Int) {
-        if (!loaded) load()
-        val set = ids.getOrPut(group) { HashSet() }
-        if (!set.remove(id)) set.add(id)
+    suspend fun setMembership(group: String, id: Int, desired: Boolean) = lock.withLock {
+        if (!ready) fetch()
+        if (has(group, id) == desired) return@withLock
         try {
             Api.toggleList(group, id)
-        } catch (e: Throwable) {
-            withContext(NonCancellable) { runCatching { load() }.onFailure { if (!set.remove(id)) set.add(id) } }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            // A lost reply can still mean the server applied its toggle. Never replay it.
+            ready = false
+            runCatching { fetch() }.onSuccess { changesFlow.value++ }
             throw e
         }
-        changes++
+        val set = ids.getOrPut(group) { HashSet() }
+        if (desired) set.add(id) else set.remove(id)
+        changesFlow.value++
     }
 
     fun clear() {
         ids.clear()
-        loaded = false
+        ready = false
     }
 }
 

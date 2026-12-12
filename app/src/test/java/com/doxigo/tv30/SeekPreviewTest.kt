@@ -14,6 +14,27 @@ class SeekPreviewTest {
     }
 
     @Test
+    fun previewReadsAreBoundedDeduplicatedAndDiscardedOnClose() {
+        val queued = mutableListOf<Runnable>()
+        val pending = PreviewReads<Int> { queued.add(it) }
+        pending.offer(0) { byteArrayOf(3) }
+        pending.offer(0) { error("duplicate") }
+        pending.offer(1) { throw java.io.IOException() }
+        pending.offer(2) { error("over budget") }
+        assertEquals(2, queued.size)
+        queued.forEach { it.run() }
+        assertEquals(3, pending.take(0)?.single()?.toInt())
+        assertEquals(null, pending.take(0))
+        assertEquals(null, pending.take(1))
+        var ran = false
+        pending.offer(2) { ran = true; null }
+        pending.clear()
+        queued.last().run()
+        assertEquals(false, ran)
+        assertEquals(null, pending.take(2))
+    }
+
+    @Test
     fun segments() {
         val starts = longArrayOf(0, 10_000, 20_000, 26_000)
         assertEquals(0, segmentAt(starts, 0))

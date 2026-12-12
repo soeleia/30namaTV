@@ -49,6 +49,7 @@ class PromoHero(
     var onDetails: (JSONObject) -> Unit = { root.context.openDetails(it) }
     /** Up from the button, where nothing of the hero's is: home's update notice, when there is one. */
     var onUp: () -> Unit = {}
+    var onDown: () -> Unit = { rows.requestFocus() }
     /** The remote is on the rows, a frame after it got there or moved along them ([react]). */
     var onRows: () -> Unit = {}
 
@@ -106,7 +107,7 @@ class PromoHero(
                 true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (down) rows.requestFocus()
+                if (down) onDown()
                 down
             }
             KeyEvent.KEYCODE_DPAD_UP -> {

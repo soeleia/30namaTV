@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fa">
+    <string name="settings_adaptive_preload">پیش‌بارگذاری هوشمند</string>
+    <string name="settings_adaptive_preload_help">با اینترنت پرسرعت و پایدار، تلویزیون بخش کوتاه‌تری از فیلم را از قبل می‌گیرد. وقتی اینترنت کند می‌شود یا پخش را نگه می‌دارید، تا سقفی که در «پیش‌بارگذاری» تعیین کرده‌اید جلو می‌رود.</string>
+    <string name="settings_adaptive_max">با پیش‌بارگذاری هوشمند، حداکثر حدود %1$s از یک فیلم دوساعته با کیفیت 1080p آماده می‌شود.</string>
+    <string name="connection_rate">اتصال: %1$s · %2$s</string>
+    <string name="connection_ready">آمادهٔ پخش: %1$d ثانیه%2$s</string>
+    <string name="connection_fast">کافی</string>
+    <string name="connection_tight">لب مرز</string>
+    <string name="connection_slow">کند</string>
+    <string name="connection_measuring">در حال سنجش</string>
+    <string name="connection_filling">رو به افزایش</string>
+    <string name="connection_draining">رو به کاهش</string>
+    <string name="connection_steady">ثابت</string>
+</resources>

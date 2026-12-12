@@ -7,6 +7,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -124,7 +126,7 @@ object Translator {
     private class Busy(val after: Long?, val why: Why) : IOException("busy")
 
     /** Long: a part takes the model up to a minute or two to write. TranslateChecks answers in the providers' place. */
-    internal var client = OkHttpClient.Builder().followRedirects(false).connectTimeout(10, TimeUnit.SECONDS).readTimeout(150, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
+    internal var client = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).connectTimeout(10, TimeUnit.SECONDS).readTimeout(150, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
     private val JSON_TYPE = "application/json".toMediaType()
 
     /**
@@ -150,13 +152,19 @@ object Translator {
     private val saving = Mutex()
 
     suspend fun subtitle(cache: File, work: File, model: Model, lines: List<Line>, about: About,
-                         key: String = model.provider.key, progress: (Float) -> Unit = {}): File = saving.withLock {
+                         key: String = model.provider.key, previousCache: File? = null, progress: (Float) -> Unit = {}): File = saving.withLock {
         val (output, batches) = withContext(Dispatchers.IO) {
             val input = model.id + srt(lines, lines.map { it.text })
             val legacy = File(cache, "${model.provider.id}-${input.hashCode().toUInt()}.srt")
             val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray()).joinToString("") { "%02x".format(it) }
             val name = "${model.provider.id}-$digest"
-            (legacy.takeIf { it.isFile && it.length() > 0 } ?: File(cache, "$name.srt")) to File(work, "v1-$name")
+            val target = File(cache, "$name.srt")
+            if (!target.isFile && previousCache != null) {
+                val old = listOf(File(previousCache, target.name), File(previousCache, legacy.name))
+                    .firstOrNull { it.isFile && it.length() > 0 }
+                if (old != null) writeWhole(target, old.readText())
+            }
+            (legacy.takeIf { it.isFile && it.length() > 0 } ?: target) to File(work, "v1-$name")
         }
         if (withContext(Dispatchers.IO) { output.isFile && output.length() > 0 }) {
             withContext(Dispatchers.IO) { batches.deleteRecursively() }
@@ -201,7 +209,10 @@ object Translator {
                     previous ?: part(model, key, lines, indices, about).also { texts ->
                         if (file != null) withContext(NonCancellable + Dispatchers.IO) { writeWhole(file, JSONArray(texts).toString()) }
                     }
-                }.also { progress(done.addAndGet(indices.size).toFloat() / lines.size) }
+                }.also {
+                    currentCoroutineContext().ensureActive()
+                    progress(done.addAndGet(indices.size).toFloat() / lines.size)
+                }
             }
         }.awaitAll().flatten()
     }
@@ -285,10 +296,6 @@ object Translator {
                 return call(model, key, prompt)
             } catch (e: Busy) {
                 delay((e.after ?: wait).coerceAtMost(60_000))
-            } catch (e: Refused) {
-                throw e
-            } catch (e: IOException) {
-                delay(wait) // a dropped connection or a timeout, as from Iran
             }
             wait *= 3
         }
@@ -357,8 +364,8 @@ object Translator {
             .apply { for ((name, value) in headers) header(name, value) }
             .header("User-Agent", "30namaTV v${BuildConfig.VERSION_NAME}")
             .build()
-        return Api.run { client.newCall(request).await() }.use { response ->
-            val text = withContext(Dispatchers.IO) { response.body?.string().orEmpty() }
+        return Api.run { client.newCall(request).readAnswer { response ->
+            val text = response.body?.string().orEmpty()
             val code = response.code
             when {
                 response.isSuccessful -> runCatching { JSONObject(text) }.getOrElse { throw Refused(provider.id, Why.DOWN) }
@@ -369,7 +376,7 @@ object Translator {
                 code >= 500 -> throw Busy(retryAfter(response.header("Retry-After"), text), Why.DOWN)
                 else -> throw Refused(provider.id, Why.DOWN)
             }
-        }
+        } }
     }
 
     /** Seen from Iran: Gemini's "User location is not supported", OpenAI's unsupported_country_region_territory. */

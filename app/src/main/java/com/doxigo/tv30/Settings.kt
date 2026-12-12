@@ -39,6 +39,10 @@ object Settings {
         get() = prefs.getInt("buffer", 25)
         set(v) = prefs.edit().putInt("buffer", v).apply()
 
+    var adaptivePreload: Boolean
+        get() = prefs.getBoolean("adaptive_preload", false)
+        set(v) = prefs.edit().putBoolean("adaptive_preload", v).apply()
+
     /** "Auto" or a height ("720p"); the player maps it onto a title's own labels with [pickQuality]. */
     val QUALITIES = listOf("Auto", "1080p", "720p", "480p")
     var quality: String
@@ -81,6 +85,10 @@ object Settings {
         get() = prefs.getBoolean("save_data", false)
         set(v) = prefs.edit().putBoolean("save_data", v).apply()
 
+    var hideSpoilers: Boolean
+        get() = prefs.getBoolean("hide_spoilers", false)
+        set(v) = prefs.edit().putBoolean("hide_spoilers", v).apply()
+
     /** "off" or a language code. The player's subtitle menu writes it too, so it is also the last choice. */
     var subtitle: String
         get() = prefs.getString("subtitle", null) ?: "fa"
@@ -110,10 +118,28 @@ object Settings {
      * The viewer's own API key for a service (Tmdb.NAME, Subtitles.SUBDL, Subtitles.OPENSUBTITLES),
      * entered on Settings' Services page; "" when none. Each service reads it through [pickKey].
      */
-    fun savedKey(service: String) = prefs.getString("key_$service", null).orEmpty()
-    fun saveKey(service: String, key: String) = prefs.edit().apply {
-        if (key.isBlank()) remove("key_$service") else putString("key_$service", key.trim())
-    }.apply()
+    private val secrets by lazy { SecretStore(prefs) }
+    private fun owner(): String? = if (Api.loggedIn) Api.accountId?.let { "user.$it" } else "guest"
+
+    fun migrateKeys() {
+        // Old builds kept keys after sign-out. A guest cannot claim an unidentified viewer's keys.
+        val owner = if (Api.loggedIn) owner() else null
+        prefs.all.keys.filter { it.startsWith("key_") }.forEach {
+            secrets.migrate(it, "${owner ?: "unassigned"}.$it")
+        }
+    }
+
+    fun savedKey(service: String) = owner()?.let { secrets.read("$it.key_$service") }.orEmpty()
+    fun saveKey(service: String, key: String): Boolean {
+        val owner = owner() ?: return false
+        return secrets.save("$owner.key_$service", key.trim(), "key_$service")
+    }
+
+    fun forgetDecrypted() = secrets.forgetDecrypted()
+
+    var privateViewing: Boolean
+        get() = prefs.getBoolean("private_viewing", false)
+        set(v) = prefs.edit().putBoolean("private_viewing", v).apply()
 
     /** The key a service uses: the viewer's, else the one built in (local.properties, the developer's own builds only). */
     fun pickKey(saved: String, built: String) = saved.trim().ifEmpty { built.trim() }
