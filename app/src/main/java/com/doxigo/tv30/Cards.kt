@@ -52,8 +52,33 @@ import org.json.JSONObject
 fun JSONObject.toCard(
     context: Context, lead: String? = null, progress: Float? = null, left: String? = null, caption: CharSequence? = left,
     onLongClick: (() -> Unit)? = { (context as? FragmentActivity)?.quickActions(this) }, onClick: () -> Unit,
-) = Card(englishName, meta(context, lead, left), poster, plot = plot, backdrop = cover, localTitle = localName, source = this,
-    facts = caption ?: facts(context), progress = progress, free = isFree, onLongClick = onLongClick, onClick = onClick)
+) = Card(englishName, image = poster, backdrop = cover, source = this,
+    text = PosterText(context, this, lead, left, caption), progress = progress, free = isFree, onLongClick = onLongClick, onClick = onClick)
+
+/** A poster needs a caption when bound. Only a title that reaches the billboard needs its full line. */
+internal class PosterText(
+    context: Context, private val title: JSONObject, private val lead: String?, private val left: String?,
+    private val caption: CharSequence?,
+) {
+    val meta by lazy { title.meta(context, lead, left) }
+    val facts by lazy { caption ?: title.facts(context) }
+    val plot by lazy { title.plot }
+
+    // Refresh compares the inputs without building spans for the entire catalogue on the UI thread.
+    fun sameAs(other: PosterText): Boolean {
+        val a = title
+        val b = other.title
+        return lead == other.lead && left == other.left && caption?.toString() == other.caption?.toString() &&
+            a.titleId == b.titleId && a.str("title", "local") == b.str("title", "local") &&
+            a.str("plot", "local") == b.str("plot", "local") && a.str("plot", "english") == b.str("plot", "english") &&
+            a.str("options", "title_type") == b.str("options", "title_type") &&
+            a.str("info", "year") == b.str("info", "year") && a.str("info", "age") == b.str("info", "age") &&
+            a.optJSONObject("info")?.optInt("seasons") == b.optJSONObject("info")?.optInt("seasons") &&
+            a.obj("info", "time")?.optInt("default") == b.obj("info", "time")?.optInt("default") &&
+            a.str("score", "imdb", "link") == b.str("score", "imdb", "link") &&
+            a.imdb == b.imdb && a.score("myanimelist") == b.score("myanimelist") && a.score("mydramalist") == b.score("mydramalist")
+    }
+}
 
 fun Context.openDetails(title: JSONObject) = startActivity(DetailsActivity.intent(this, title))
 
@@ -70,24 +95,20 @@ fun Context.play(title: JSONObject) = when {
 
 // ---- Cards. Titles are artwork only, as on Netflix; everything else is a labelled tile. ----
 
-class Card(
+class Card internal constructor(
     val title: String,
-    /** The billboard's meta line, or a tile's caption. */
-    val subtitle: CharSequence? = null,
+    private val label: CharSequence? = null,
     val image: String? = null,
     @DrawableRes val icon: Int? = null,
     /** A "see all" card's art: a few posters from its row (SeeAll.kt). */
     val mosaic: List<String> = emptyList(),
     /** How far in (0..1): Netflix's red bar along the artwork's foot. */
     val progress: Float? = null,
-    val plot: String? = null,
+    private val synopsis: String? = null,
     val backdrop: String? = null,
-    /** The Persian name under the English one on the billboard. */
-    val localTitle: String? = null,
     /** The 30nama title behind it, which the billboard asks TMDB about when 30nama has no Persian name. */
     val source: JSONObject? = null,
-    /** A poster's caption under the title: the IMDb score and the year. */
-    val facts: CharSequence? = null,
+    private val text: PosterText? = null,
     /** An episode's number, set large on its tile. */
     val numeral: String? = null,
     /** An episode seen through (Watched.kt): its tile wears a check and steps back. */
@@ -96,7 +117,19 @@ class Card(
     val free: Boolean = false,
     val onLongClick: (() -> Unit)? = null,
     val onClick: () -> Unit,
-)
+) {
+    val subtitle get() = text?.meta ?: label
+    val facts get() = text?.facts
+    val plot get() = text?.plot ?: synopsis
+
+    internal fun sameTextAs(other: Card) = if (text != null && other.text != null) text.sameAs(other.text)
+        else text == other.text && label?.toString() == other.label?.toString() && synopsis == other.synopsis
+}
+
+/** Warm the captions off-main before Leanback binds the posters. */
+internal fun List<Card>.prepareCaptions(count: Int = size) {
+    for (i in 0 until minOf(count, size)) this[i].facts
+}
 
 /**
  * Rows of cards as Netflix and the Tizen client move them: the focused card stays at the content's

@@ -113,6 +113,7 @@ object Api {
         sessionId++
         user = null
         kept = null
+        preparing = null
         accountScope.cancel()
         accountScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         Library.clear()
@@ -450,6 +451,29 @@ object Api {
     }
     suspend fun stream(id: Int, free: Boolean) =
         result("stream", "post_id" to id, "free_stream" to free) as JSONObject
+
+    internal class PendingStream(val id: Int, val free: Boolean) {
+        val done = CompletableDeferred<Unit>()
+    }
+    private var preparing: PendingStream? = null
+
+    internal fun beginStream(id: Int, free: Boolean): PendingStream {
+        kept = null
+        return PendingStream(id, free).also { preparing = it }
+    }
+
+    internal fun finishStream(request: PendingStream, answer: JSONObject?, now: Long = SystemClock.elapsedRealtime()) {
+        if (preparing === request) {
+            preparing = null
+            keepStream(request.id, request.free, answer, now)
+        }
+        request.done.complete(Unit)
+    }
+
+    /** A quick Play can arrive before Details has its answer. Only wait for the same title and access mode. */
+    internal suspend fun awaitStream(id: Int, free: Boolean) {
+        preparing?.takeIf { it.id == id && it.free == free }?.done?.await()
+    }
 
     /**
      * The title page's `stream` answer, for the player its Play opens: the player asked again for

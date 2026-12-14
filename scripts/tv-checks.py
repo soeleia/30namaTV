@@ -150,12 +150,30 @@ def launch_release(adb, apk, output):
     return not problems
 
 
+def prepare_stream(adb):
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as payload:
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+            "-t", "240", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
+            "-sc_threshold", "0", "-b:v", "600k", "-maxrate", "700k", "-bufsize", "1200k", "-f", "hls",
+            "-hls_time", "2", "-hls_playlist_type", "vod", "-hls_segment_filename", "%03d.ts", "index.m3u8",
+        ], cwd=folder, check=True, timeout=90)
+        with tarfile.open(fileobj=payload, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+            for part in Path(folder).iterdir():
+                archive.add(part, arcname=part.name)
+        payload.seek(0)
+        subprocess.run(adb + ["shell", "run-as", "com.doxigo.tv30", "mkdir", "-p", "cache/flow"], check=True, timeout=15)
+        subprocess.run(adb + ["shell", "-T", "run-as", "com.doxigo.tv30", "tar", "-xf", "-", "-C", "cache/flow"],
+                       stdin=payload, check=True, timeout=60)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--output", type=Path, default=Path("app/build/reports/tv-checks"))
-    parser.add_argument("--check", action="append", choices=CHECKS)
+    stream_checks = ("streamtiming", "streamlinks", "streamdisk", "streamfast")
+    parser.add_argument("--check", action="append", choices=CHECKS + ("cards", "hometiming") + stream_checks)
     parser.add_argument("--release", type=Path, metavar="APK",
                         help="after the suites, open a guest poster in Details using this release APK")
     parser.add_argument("--self-test", action="store_true")
@@ -204,6 +222,8 @@ def main():
     subprocess.run(adb + ["shell", "setprop", "debug.lily.readonly", "1"], check=True, timeout=15)
     for apk in ("app/build/outputs/apk/debug/app-debug.apk", "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"):
         subprocess.run(adb + ["install", "-r", "-t", apk], check=True, timeout=90)
+    if args.check and set(stream_checks).intersection(args.check):
+        prepare_stream(adb)
     failed = []
     for check in args.check or CHECKS:
         subprocess.run(adb + ["logcat", "-c"], check=True, timeout=15)

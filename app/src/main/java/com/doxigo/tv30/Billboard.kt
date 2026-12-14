@@ -424,7 +424,7 @@ class Billboard(
         wear(card.source?.let(Logos::cached), card.source, fresh = true)
         // 30nama's Persian name, else TMDB's once known. While TMDB may still have one its line is
         // kept, so nothing below moves when the name rises in (see askName).
-        val persian = card.source?.let(PersianNames::cached) ?: card.localTitle
+        val persian = card.source?.let(PersianNames::cached)
         local.text = persian
         local.visibility = when {
             !persian.isNullOrBlank() -> View.VISIBLE

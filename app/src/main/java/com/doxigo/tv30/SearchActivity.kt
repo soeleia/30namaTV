@@ -446,6 +446,8 @@ class SearchFragment : Fragment(), SearchBar.SearchBarListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != VOICE || resultCode != Activity.RESULT_OK) return
         val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
+        // Removing a focused Retry via the editor queues a keyboard request that can steal focus from fast results.
+        if (note?.hasFocus() == true) bar.findViewById<View>(androidx.leanback.R.id.lb_search_bar_speech_orb).requestFocus()
         bar.setSearchQuery(spoken)
         onSearchQuerySubmit(spoken)
     }

@@ -117,7 +117,7 @@ class Pager(
                 val fresh = r.optJSONArray("posts").objects().filterNot { it.titleId in seen }.distinctBy { it.titleId }
                 // Spans, fonts and unescaping for a page of cards: off the main thread, so a page
                 // landing mid-scroll doesn't cost frames.
-                val cards = withContext(Dispatchers.Default) { fresh.map(toCard) }
+                val cards = withContext(Dispatchers.Default) { fresh.map(toCard).apply { prepareCaptions() } }
                 if (mine != generation) return@launch
                 page = r.optInt("page", page + 1)
                 pages = r.optInt("pages", page)

@@ -439,7 +439,7 @@ class HomeFragment : BrowseSupportFragment() {
         awaiting = true
         val root = view as? ViewGroup ?: return
         if (bones != null) return
-        val bone = Skeleton(7, 108, 162) // as many posters as the screen's width shows
+        val bone = Skeleton(VISIBLE_POSTERS, 108, 162)
         val gap = resources.getDimensionPixelSize(R.dimen.lb_browse_item_horizontal_spacing)
         val row = LinearLayout(root.context)
         repeat(bone.count) {
@@ -628,7 +628,7 @@ class HomeFragment : BrowseSupportFragment() {
     }
 
     /** Where this account's home is kept, in this language; null when it is no one's (HomeCache.key). */
-    private fun keptKey() = HomeCache.key(Api.loggedIn, Api.user?.str("user_id"), Api.language)
+    private fun keptKey() = HomeCache.key(Api.loggedIn, Api.accountId, Api.language)
 
     /** A fresh answer home is drawn from, kept for the next launch. Written in order, off the main thread. */
     private fun keep(part: String, json: Any) {
@@ -664,29 +664,39 @@ class HomeFragment : BrowseSupportFragment() {
         return true
     }
 
+    private class Catalogue(val key: Int, val section: String, @StringRes val name: Int)
+
     /** home_stream, refused when it holds nothing to show (no promoted title, no row): kept or drawn, it would only empty home. */
     private suspend fun fetchHome() = Api.home().also { home ->
-        check(listOf("hero_header", "suggested", "movies", "series", "anime").any { home.optJSONObject(it)?.optJSONArray("posts").objects().isNotEmpty() }) {
+        fun populated(section: String): Boolean {
+            val posts = home.optJSONObject(section)?.optJSONArray("posts") ?: return false
+            return (0 until posts.length()).any { posts.optJSONObject(it) != null }
+        }
+        check(populated("hero_header") || CATALOGUES.any { populated(it.section) }) {
             "home_stream came back empty"
         }
     }
 
     private suspend fun showHome(home: JSONObject) {
         val context = requireContext()
-        suspend fun cards(section: String) = withContext(Dispatchers.Default) {
-            home.optJSONObject(section)?.optJSONArray("posts").objects().map { t -> t.toCard(context) { context.openDetails(t) } }
-        }
-        // As in the official app, a catalogue row ends in a card that opens the whole of it.
-        suspend fun catalogue(section: String, @StringRes name: Int) = cards(section).let { posts ->
-            if (posts.isEmpty()) posts
-            else posts + seeAll(posts) { startActivity(GridActivity.archive(context, section, getString(name))) }
-        }
-        // 30nama's promoted titles are the hero, not a row: the same nine, one press away.
         hero?.show(home.optJSONObject("hero_header")?.optJSONArray("posts").objects())
-        setRow(SUGGESTED, R.string.suggested, catalogue("suggested", R.string.suggested))
-        setRow(MOVIES, R.string.movies, catalogue("movies", R.string.movies))
-        setRow(SERIES, R.string.series, catalogue("series", R.string.series))
-        setRow(ANIME, R.string.anime, catalogue("anime", R.string.anime))
+        val preferred = firstRow
+        // Publish all four rows in one main-thread turn, with the first screen's captions ready.
+        val catalogues = withContext(Dispatchers.Default) {
+            val cards = CATALOGUES.associateWith { row ->
+                home.optJSONObject(row.section)?.optJSONArray("posts").objects().map { t -> t.toCard(context) { context.openDetails(t) } }
+            }
+            val first = cards.entries.firstOrNull { (row, posts) -> row.key == preferred && posts.isNotEmpty() }?.value
+                ?: cards.values.firstOrNull { it.isNotEmpty() }
+            first?.prepareCaptions(VISIBLE_POSTERS)
+            cards
+        }
+        for ((row, posts) in catalogues) {
+            val items = if (posts.isEmpty()) posts else posts + seeAll(posts) {
+                startActivity(GridActivity.archive(context, row.section, getString(row.name)))
+            }
+            setRow(row.key, row.name, items)
+        }
     }
 
     /** TMDB's week as 30nama titles. No TMDB token, no answer or no match: no row. */
@@ -739,6 +749,7 @@ class HomeFragment : BrowseSupportFragment() {
         val revision = Library.changes
         val cards = withContext(Dispatchers.Default) {
             list.optJSONArray("posts").objects().map { t -> t.toCard(context) { context.openDetails(t) } }
+                .apply { prepareCaptions(VISIBLE_POSTERS) }
         }
         if (session != Api.sessionId || revision != Library.changes) return
         val name = getString(R.string.my_watchlist)
@@ -993,9 +1004,8 @@ class HomeFragment : BrowseSupportFragment() {
             override fun areItemsTheSame(old: Card, new: Card) = old.title == new.title && old.image == new.image && old.icon == new.icon
             @SuppressLint("DiffUtilEquals") // Kotlin lists compare the mosaic URLs by value and order.
             override fun areContentsTheSame(old: Card, new: Card) =
-                old.subtitle.toString() == new.subtitle.toString() && old.facts.toString() == new.facts.toString() &&
-                    old.progress == new.progress && old.free == new.free && old.plot == new.plot && old.backdrop == new.backdrop &&
-                    old.mosaic == new.mosaic
+                old.progress == new.progress && old.free == new.free && old.backdrop == new.backdrop &&
+                    old.mosaic == new.mosaic && old.sameTextAs(new)
         }
 
         /**
@@ -1020,6 +1030,13 @@ class HomeFragment : BrowseSupportFragment() {
         const val LISTS = 7
         const val CATEGORIES = 8
         const val GENRES = 9
+        private const val VISIBLE_POSTERS = 7
+        private val CATALOGUES = listOf(
+            Catalogue(SUGGESTED, "suggested", R.string.suggested),
+            Catalogue(MOVIES, "movies", R.string.movies),
+            Catalogue(SERIES, "series", R.string.series),
+            Catalogue(ANIME, "anime", R.string.anime),
+        )
     }
 }
 

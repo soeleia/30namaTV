@@ -9,14 +9,16 @@ import java.util.Locale
 // ---- JSON: the API nests everything and uses null, "" and missing interchangeably. ----
 
 fun JSONObject.obj(vararg path: String): JSONObject? {
-    var o: JSONObject? = this
-    for (p in path) o = o?.optJSONObject(p)
+    var o = this
+    for (p in path) o = o.optJSONObject(p) ?: return null
     return o
 }
 
 /** The string at [path], or null when it is missing, JSON null or blank (org.json would say "null"). */
 fun JSONObject.str(vararg path: String): String? {
-    val v = obj(*path.dropLast(1).toTypedArray())?.opt(path.last())
+    var parent = this
+    for (i in 0 until path.lastIndex) parent = parent.optJSONObject(path[i]) ?: return null
+    val v = parent.opt(path.last()) ?: return null
     return when (v) {
         is String -> v.takeIf { it.isNotBlank() }
         is Number -> v.toString()
@@ -24,7 +26,12 @@ fun JSONObject.str(vararg path: String): String? {
     }
 }
 
-fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else List(length()) { optJSONObject(it) }.filterNotNull()
+fun JSONArray?.objects(): List<JSONObject> {
+    if (this == null) return emptyList()
+    val objects = ArrayList<JSONObject>(length())
+    for (i in 0 until length()) optJSONObject(i)?.let(objects::add)
+    return objects
+}
 
 // ---- Titles, as every list endpoint returns them. ----
 
@@ -36,7 +43,10 @@ val JSONObject.englishName get() = (str("title", "english") ?: str("title", "loc
  * any trailing four digits. Not [year] alone at the end: it can differ by one ("The Forsytes 2026", 2025).
  */
 private fun String.withoutYear(year: String?) =
-    if (year != null && startsWith("$year ")) removePrefix("$year ") else replace(Regex("\\s+\\d{4}$"), "")
+    if (year != null && startsWith("$year ")) substring(year.length + 1) else replace(TRAILING_YEAR, "")
+
+private val TRAILING_YEAR = Regex("\\s+\\d{4}$")
+
 /** The Persian name, when 30nama has one that says more than the English. */
 val JSONObject.localName get() = str("title", "local")?.unescaped()?.takeIf { it != englishName }
 val JSONObject.poster get() = str("image", "poster", "webp", "large") ?: str("image", "poster", "jpg", "large")

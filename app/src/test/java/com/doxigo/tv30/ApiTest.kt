@@ -1,11 +1,13 @@
 package com.doxigo.tv30
 
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +29,37 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ApiTest {
+    @Test
+    fun fastPlayWaitsOnlyForTheMatchingPageAndTakesItsAnswerOnce() = runTest {
+        val answer = JSONObject("""{"hls":[{}]}""")
+        val request = Api.beginStream(42, true)
+        val player = async {
+            Api.awaitStream(42, true)
+            Api.takeStream(42, true, now = 100)
+        }
+        runCurrent()
+        assertFalse(player.isCompleted)
+        Api.awaitStream(42, false)
+        Api.awaitStream(41, true)
+        Api.finishStream(request, answer, now = 99)
+        assertSame(answer, player.await())
+        assertNull(Api.takeStream(42, true, now = 101))
+    }
+
+    @Test
+    fun latePageCannotOverwriteTheNewOneAndFailureReleasesThePlayer() = runTest {
+        val old = Api.beginStream(42, false)
+        val current = Api.beginStream(40, true)
+        val player = async { Api.awaitStream(40, true) }
+        runCurrent()
+        Api.finishStream(old, JSONObject("""{"hls":[{}]}"""), now = 10)
+        assertNull(Api.takeStream(42, false, now = 11))
+        assertFalse(player.isCompleted)
+        Api.finishStream(current, null, now = 12)
+        player.await()
+        assertNull(Api.takeStream(40, true, now = 13))
+    }
+
     @Test
     fun aJsonErrorMustNotConfirmAnAccountChange() {
         for (code in listOf(401, 403, 503)) {

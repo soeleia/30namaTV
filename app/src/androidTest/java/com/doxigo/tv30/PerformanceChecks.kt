@@ -54,12 +54,14 @@ class PerformanceChecks : Instrumentation() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onStart() {
         waitForIdleSync()
-        if (requestedCheck in setOf("controls", "title", "subtitles", "translate", "skip", "playback", "watched")) {
+        if (requestedCheck in setOf("controls", "title", "subtitles", "translate", "skip", "playback", "watched", "cards")) {
             PlayerActivity.testMediaSource = {
                 androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
             }
         }
         when (requestedCheck) {
+            "streamtiming", "streamlinks", "streamdisk", "streamfast" -> return StreamTiming.run(this, checkNotNull(requestedCheck))
+            "cards", "hometiming" -> return TimingChecks.run(this, home = requestedCheck == "hometiming")
             "intro" -> return IntroChecks.run(this)
             "controls" -> return ControlsChecks.run(this)
             "alignment" -> return AlignmentChecks.run(this)
@@ -265,7 +267,10 @@ class PerformanceChecks : Instrumentation() {
                     check(Settings.savedKey(testKey).isEmpty())
                     check(Api.takeStream(1, false) == null)
                     check(!Library.ready)
+                    val previousPage = Api.beginStream(1, false)
                     Api.token = "performance-test"
+                    Api.finishStream(previousPage, org.json.JSONObject("""{"hls":[{}]}"""))
+                    check(Api.takeStream(1, false) == null)
                     Api.user = org.json.JSONObject("""{"user_id":42}""")
                     check(Settings.savedKey(testKey) == "dummy-value")
                     check(Settings.saveKey(testKey, ""))

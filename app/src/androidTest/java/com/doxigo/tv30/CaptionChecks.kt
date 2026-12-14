@@ -2,6 +2,8 @@ package com.doxigo.tv30
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
@@ -60,6 +62,7 @@ object CaptionChecks {
                     clientField.set(Api, client)
                     targetContext.filesDir.resolve("home").deleteRecursively()
                 }
+                posterText(targetContext)
                 homeActivity = startActivitySync(Intent(targetContext, MainActivity::class.java)
                     .putExtra(MainActivity.EXTRA_GUEST, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
                 val host = checkNotNull(homeActivity)
@@ -114,6 +117,31 @@ object CaptionChecks {
             client.dispatcher.cancelAll()
         }
         finish(resultCode, result)
+    }
+
+    private fun posterText(context: Context) {
+        val post = JSONObject("""{"id":42,"title":{"english":"Test 2024","local":"آزمون"},"options":{"title_type":"series"},
+            "info":{"seasons":2,"year":2024,"age":"TV-PG","time":{"default":32}},"score":{"imdb":{"score":7.5}},
+            "plot":{"local":"آزمون..","english":"Test.."}}""")
+        var rendering = false
+        val guarded = object : ContextWrapper(context) {
+            override fun getResources() = super.getResources().also { check(rendering) { "Poster text formatted during creation or diff" } }
+        }
+        fun card(edit: JSONObject.() -> Unit = {}) = JSONObject(post.toString()).apply(edit).toCard(guarded) {}
+        val original = card()
+        check(original.sameTextAs(card()))
+        check(!original.sameTextAs(card { getJSONObject("info").put("seasons", 3) }))
+        check(!original.sameTextAs(card { getJSONObject("score").getJSONObject("imdb").put("score", 8.0) }))
+        check(!original.sameTextAs(card { getJSONObject("score").getJSONObject("imdb").put("link", "tt123") }))
+        val language = if (Api.language == "fa") "local" else "english"
+        check(!original.sameTextAs(card { getJSONObject("plot").put(language, "Changed") }))
+        check(!original.sameTextAs(post.toCard(guarded, lead = "Episode 2", left = "3 min") {}))
+        rendering = true
+        check(original.facts.toString() == post.facts(context).toString())
+        check(original.subtitle.toString() == post.meta(context).toString())
+        check(original.plot == post.plot)
+        rendering = false
+        check(original.facts === original.facts && original.subtitle === original.subtitle)
     }
 
     private fun Instrumentation.await(message: String, condition: () -> Boolean) {

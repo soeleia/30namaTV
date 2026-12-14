@@ -148,6 +148,7 @@ class PlayerFragment : VideoSupportFragment() {
     private val bandwidth by lazy {
         DefaultBandwidthMeter.Builder(requireContext()).setInitialBitrateEstimate(prefs.getLong("bandwidth", INITIAL_ESTIMATE)).build()
     }
+    private val downloads by lazy { PlaybackDownloads(bandwidth.transferListener) }
 
     private val sessionId = Api.sessionId
     private var postId = 0
@@ -196,11 +197,12 @@ class PlayerFragment : VideoSupportFragment() {
             .setHandleAudioBecomingNoisy(true)
             // DefaultDataSource reads the subtitles found on the subtitle sites from disk (Subtitles.kt)
             // and hands everything over http to Buffering's.
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, Buffering.dataSource(context))).setLoadErrorHandlingPolicy(Retry403)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, Buffering.dataSource(context, downloads))).setLoadErrorHandlingPolicy(Retry403)
                 // Each subtitle's Persian put right as it is parsed (see Subtitles.cleaned).
                 .setSubtitleParserFactory(Subtitles.Parsers()))
             .build()
         player.setPlaybackSpeed(Settings.speed) // a series' own, once known (load), and the panel's then hold
+        player.addListener(downloads)
         applyTrackPreferences()
         session = PlayerSession(context, player, ::previousEpisode, ::nextEpisode)
         player.addListener(object : Player.Listener {
@@ -402,6 +404,7 @@ class PlayerFragment : VideoSupportFragment() {
         super.onStop()
         session.onScreen = false
         ended = player.playbackState == Player.STATE_ENDED
+        downloads.stop()
         player.stop()
         preview.close()
         // The timer is for this sitting: one left running would pause the film an hour later, on return.
@@ -486,6 +489,8 @@ class PlayerFragment : VideoSupportFragment() {
         val decoders = lifecycleScope.async(Dispatchers.Default) { Decoders.maxHeight }
         // The title page's own answer, when it has just had one (Api.keepStream); else asked for here.
         // Back while it loads cancels this: not a failure to tell the next page of (parting).
+        Api.awaitStream(postId, free)
+        if (sessionId != Api.sessionId) return requireActivity().finish()
         val kept = Api.takeStream(postId, free)
         handedOver = kept != null
         val loaded = kept?.let { Result.success(it) } ?: runCatching { Api.stream(postId, free) }.onFailure { if (it is CancellationException) throw it }
@@ -2044,24 +2049,22 @@ class PlayerFragment : VideoSupportFragment() {
     private fun openEpisodes() {
         val playing = file ?: return
         val context = requireContext()
-        val seasons = files.groupBy { it.obj("info")?.optInt("season") ?: 0 }.toSortedMap()
+        val seasons = files.groupBy { it.optJSONObject("info")?.optInt("season") ?: 0 }.toSortedMap()
         // The tile being watched says so, its red bar where playback is now.
         val watching = JSONObject().put("progress", player.duration.takeIf { it > 0 }?.let { player.currentPosition * 100 / it } ?: 0L)
-        val shelves = seasons.map { (season, list) ->
-            getString(R.string.season_n, season) to list.map { f ->
-                context.episodeCard(f, watching.takeIf { f === playing }, art = stream?.cover) {
-                    // What plays as OK is pressed: an episode may have ended, or a channel key moved on, behind the sheet.
-                    // By id: a `stream` answer asked for again meanwhile (refresh) has other objects, and this one's URLs are dead.
-                    val id = f.str("info", "file_id")
-                    val picked = files.firstOrNull { it.str("info", "file_id") == id } ?: f
-                    panel.close(controls = picked === file)
-                    if (picked !== file) play(picked, 0)
-                }
+        val shelves = seasons.map { (season, list) -> getString(R.string.season_n, season) to list }
+        val season = seasons.keys.indexOf(playing.obj("info")?.optInt("season") ?: 0)
+        val art = stream?.cover
+        cover()
+        panel.episodes(getString(R.string.episodes), shelves, season, shelves[season].second.indexOf(playing)) { episode ->
+            context.episodeCard(episode, watching.takeIf { episode === playing }, art) {
+                // A stream refresh can replace the files and their signed URLs while the sheet is open.
+                val id = episode.str("info", "file_id")
+                val picked = files.firstOrNull { it.str("info", "file_id") == id } ?: episode
+                panel.close(controls = picked === file)
+                if (picked !== file) play(picked, 0)
             }
         }
-        val season = seasons.keys.indexOf(playing.obj("info")?.optInt("season") ?: 0)
-        cover()
-        panel.episodes(getString(R.string.episodes), shelves, season, seasons.values.elementAt(season).indexOf(playing))
     }
 
     private fun languageName(code: String) =

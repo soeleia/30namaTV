@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.HorizontalGridView
 import androidx.leanback.widget.ItemBridgeAdapter
+import org.json.JSONObject
 
 // ---- The player's settings: a side panel of choices, and the episodes along the bottom. ----
 
@@ -233,7 +234,7 @@ class PlayerPanel(private val root: ViewGroup, under: View, private val onClosed
      * stretches («۱–۵۰», «۵۱–۱۰۰»), as the official app does, so the strip never holds more than
      * fifty tiles. Up from the strip lands on the chip it shows. The remote starts on [episode] of [season].
      */
-    fun episodes(title: String, seasons: List<Pair<String, List<Card>>>, season: Int, episode: Int) {
+    fun episodes(title: String, seasons: List<Pair<String, List<JSONObject>>>, season: Int, episode: Int, card: (JSONObject) -> Card) {
         show(sheet)
         sheet.removeAllViews()
         val tiles = ArrayObjectAdapter(EpisodePresenter())
@@ -241,7 +242,7 @@ class PlayerPanel(private val root: ViewGroup, under: View, private val onClosed
             adapter = ItemBridgeAdapter(tiles).apply {
                 setAdapterListener(object : ItemBridgeAdapter.AdapterListener() {
                     override fun onCreate(viewHolder: ItemBridgeAdapter.ViewHolder) {
-                        viewHolder.itemView.setOnClickListener { (viewHolder.item as Card).onClick() }
+                        viewHolder.itemView.setOnClickListener { (viewHolder.item as EpisodeItem).card.onClick() }
                     }
                 })
             }
@@ -259,19 +260,20 @@ class PlayerPanel(private val root: ViewGroup, under: View, private val onClosed
         fun showStretch(r: Int) {
             stretch = r
             for (j in 0 until stretchChips.childCount) stretchChips.getChildAt(j).isSelected = j == r
-            val range = stretches.getOrElse(r) { seasons[shown].second.indices }
-            tiles.setItems(seasons[shown].second.slice(range), null)
+            val files = seasons[shown].second
+            val range = stretches.getOrElse(r) { files.indices }
+            tiles.setItems(range.map { EpisodeItem(files[it], card) }, null)
             grid.selectedPosition = if (shown == season && episode in range) episode - range.first else 0
         }
         fun showSeason(i: Int) {
             shown = i
             chips.forEachIndexed { j, chip -> chip.isSelected = j == i }
-            val cards = seasons[i].second
-            stretches = ranges(cards.size)
+            val files = seasons[i].second
+            stretches = ranges(files.size)
             stretchChips.removeAllViews()
             stretches.forEachIndexed { r, range ->
-                val first = cards[range.first].numeral
-                val last = cards[range.last].numeral
+                val first = files[range.first].episodeNumber.toString().localDigits()
+                val last = files[range.last].episodeNumber.toString().localDigits()
                 stretchChips.addView(chip("$first–$last").apply {
                     contentDescription = context.getString(R.string.episode_range, first, last)
                     setOnFocusChangeListener { _, has -> if (has && r != stretch) showStretch(r) }

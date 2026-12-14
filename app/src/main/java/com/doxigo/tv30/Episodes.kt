@@ -140,7 +140,7 @@ class EpisodePresenter(private val owner: LifecycleOwner? = null) : Presenter() 
     }
 
     override fun onBindViewHolder(viewHolder: ViewHolder, item: Any?) {
-        val card = if (item is EpisodeItem) item.card else item as Card
+        val card = (item as EpisodeItem).card
         val view = viewHolder.view as EpisodeView
         view.numeral.text = card.numeral
         view.name.text = card.title

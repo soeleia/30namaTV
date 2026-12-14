@@ -142,6 +142,13 @@ object WatchedChecks {
             runOnMainSync { states(host, panel, watching = 2) }
             SystemClock.sleep(600)
             capture("watched-panel")
+            runOnMainSync {
+                panel.first { number(it) == 3 }.performClick()
+                exo.pause() // Keep episode 2 as the intended resume point while the test thread checks the selection.
+            }
+            await("The player's third tile did not open episode 3") {
+                (field(fragment, "file") as JSONObject).str("info", "file_id") == ids[2]
+            }
             runOnMainSync { host.finish() }
             await("Player did not close") { host.isDestroyed }
 

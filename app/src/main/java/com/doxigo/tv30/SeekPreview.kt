@@ -192,6 +192,12 @@ class SeekPreview(private val root: ViewGroup, private val player: ExoPlayer, pr
     /** Reads the lowest quality's playlist, then opens an extractor on it and starts taking frames. */
     private fun open() {
         if (extractor != null || reading != null || filmInSoftware || Settings.saveData) return
+        // Constructing the extractor already reads the playlist and first frame. A scrub can still ask at once.
+        if (at == null && player.isLoading && player.totalBufferedDuration < SPARE_MS) {
+            root.removeCallbacks(opener)
+            if (player.isPlaying) root.postDelayed(opener, WAIT_MS)
+            return
+        }
         val url = file()?.let(EpisodeFrames::lowest)?.takeIf { it != broken } ?: return
         if (url != missed) { // close() forgets [url]; this outlives it
             misses = 0

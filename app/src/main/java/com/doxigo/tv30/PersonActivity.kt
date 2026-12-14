@@ -158,7 +158,9 @@ class PersonActivity : TvActivity() {
                 val fresh = r.optJSONArray("posts").objects().filter { seen.add(it.titleId) }
                 // Spans and faces for a page of cards off the main thread, as Pager builds them.
                 val context = this@PersonActivity
-                titles += withContext(Dispatchers.Default) { fresh.map { t -> t.toCard(context) { openDetails(t) } } }
+                titles += withContext(Dispatchers.Default) {
+                    fresh.map { t -> t.toCard(context) { openDetails(t) } }.apply { prepareCaptions() }
+                }
                 if (page == 1) arrive(r.optInt("total", titles.size)) else showRows()
                 page++
             }

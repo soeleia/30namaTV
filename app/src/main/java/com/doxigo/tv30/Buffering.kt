@@ -12,6 +12,7 @@ import androidx.media3.common.PriorityTaskManager
 import androidx.media3.common.util.UriUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
@@ -34,9 +35,12 @@ import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import androidx.media3.exoplayer.upstream.BandwidthMeter
+import com.doxigo.tv30.Api.readAnswer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -91,32 +95,30 @@ object Buffering {
     }
 
     /**
-     * The player holds this while it loads (ExoPlayer.Builder.setPriorityTaskManager) and the
-     * read-ahead yields to it: playback always has the connection to itself, and a seek, which sets
-     * the player loading, pulls the read-ahead off its old position.
+     * The background read-ahead yields to the player and its own [PlaybackDownloads] while it loads.
      */
     val priority = PriorityTaskManager()
 
-    /**
-     * Dials the CDN ahead of Play: the title page, once it knows the file Play opens, asks for one
-     * of its playlists ([url]) and reads it to its end, which leaves the connection idle in [cdn]'s
-     * pool, so the player's first request goes out on it instead of waiting on a TCP and TLS
-     * handshake after OK, for as long as the server keeps it. A refusal is dropped here, before the
-     * player meets it ([cdn]); whatever else goes wrong is the player's to find and to say. The disk
-     * cache opens meanwhile ([cache]): left to the player's first load, a process's first film
-     * waited on the disk being measured and the index read before its first segment, now that the
-     * `stream` answer no longer takes longer than that (Api.keepStream).
-     */
-    // ponytail: any of the file's playlists, on the word that a file's qualities share a host; the player's own pick if they ever don't.
+    private val warmPlaylist = WarmPlaylist()
+
+    /** Open the disk cache and hand the selected playlist to Play without downloading video on Details. */
     suspend fun warm(context: Context, url: String) {
+        val session = Api.sessionId
         withContext(Dispatchers.IO) {
             launch { cache(context.applicationContext) }
-            runCatching {
-                val refused = cdn.newCall(Request.Builder().url(url).header("User-Agent", Api.userAgent).build()).execute().use {
-                    it.body?.bytes()
-                    it.code == 403
+            try {
+                val request = Request.Builder().url(url).header("User-Agent", Api.userAgent).build()
+                val code = cdn.newCall(request).readAnswer { response ->
+                    val source = response.body?.source()
+                    if (response.code == 200 && response.request.url == request.url && !response.cacheControl.noStore &&
+                        source != null && !source.request(WarmPlaylist.LIMIT + 1L)) {
+                        warmPlaylist.save(url, session, SystemClock.elapsedRealtime(), source.readByteArray())
+                    }
+                    response.code
                 }
-                if (refused) cdn.connectionPool.evictAll() // idle only now, the answer closed
+                if (code == 403) cdn.connectionPool.evictAll()
+            } catch (_: IOException) {
+                // Play retries through the normal loader.
             }
         }
     }
@@ -150,16 +152,20 @@ object Buffering {
         .build()
 
     /**
-     * The player's sources: media through the disk cache (filled ahead by [prefetch], and by the
-     * player's own loads, so a rewind or a return to the title reads from disk), playlists always
-     * from the CDN. Without room on disk, straight to the CDN as before. The cache opens on the
-     * first load, on a loader thread: it measures the disk.
+     * Media can use the disk cache. Only playback can use [warm]'s one-shot playlist or start
+     * concurrent segment downloads. Episode artwork uses the same cache without either.
      */
-    fun dataSource(context: Context): DataSource.Factory {
+    internal fun dataSource(context: Context, playback: PlaybackDownloads? = null): DataSource.Factory {
         val app = context.applicationContext
         val cached by lazy { cache(app)?.let { cacheSources(it).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR) } }
+        val ahead by lazy {
+            if (playback == null) null else cache(app)?.let {
+                val measured = OkHttpDataSource.Factory(cdn).setUserAgent(Api.userAgent).setTransferListener(playback.meter)
+                cacheSources(it).setUpstreamDataSourceFactory(measured)
+            }
+        }
         return DataSource.Factory {
-            cached?.let { MediaThroughCache(it.createDataSource(), upstream.createDataSource()) } ?: upstream.createDataSource()
+            MediaThroughCache(cached?.createDataSource(), upstream.createDataSource(), playback, ahead)
         }
     }
 
@@ -168,7 +174,7 @@ object Buffering {
 
     /**
      * Keeps the read-ahead filled while [player] plays, until the caller's scope ends (the player's
-     * screen stopping): the playing variant's segments from the playhead on, one at a time, up to
+     * screen stopping): the playing variant's segments from the playhead on, up to
      * Settings.bufferPercent of what is left of the title or [readAhead] bytes, whichever comes
      * first; then, once [upcoming] names the next file's playlist (near the end, with autoplay),
      * that file's first [OPENING_US], so autoplay starts from disk. It only uses the connection while
@@ -200,8 +206,9 @@ object Buffering {
     private suspend fun fill(context: Context, player: ExoPlayer, session: Session, upcoming: () -> String?) {
         val cache = withContext(Dispatchers.IO) { cache(context.applicationContext) } ?: return
         // Downloading flavour: waits on a segment the player is writing instead of fetching it twice.
-        val source = cacheSources(cache).setUpstreamPriorityTaskManager(priority).createDataSourceForDownloading()
-        val buffer = ByteArray(CacheWriter.DEFAULT_BUFFER_SIZE_BYTES)
+        val sources = cacheSources(cache).setUpstreamPriorityTaskManager(priority)
+        val readers = List(PlaybackDownloads.AHEAD) { DiskReader(sources) }
+        var previous: DiskReader? = null
         // Playlists fetched here, by URL: a film's never change. A multivariant one leads to its
         // variant nearest the bitrate.
         val playlists = object : LinkedHashMap<String, HlsPlaylist>(8, 0.75f, true) {
@@ -238,32 +245,43 @@ object Buffering {
                         else -> media(playing, bitrate)
                     }?.takeIf { it.hasEndTag }
                     if (item != player.currentMediaItem || bitrate != player.videoFormat?.bitrate) continue
-                    var next: DataSpec? = null
+                    var next = emptyList<DataSpec>()
                     if (playlist != null) {
                         val limit = (playlist.durationUs - positionUs).coerceAtLeast(0) * percent / 100
                         val ahead = if (Settings.adaptivePreload && player.isPlaying)
                             session.preload.aheadUs(limit, bitrate, player.playbackParameters.speed, SystemClock.elapsedRealtime())
                         else limit
-                        val (missing, runUs) = withContext(Dispatchers.IO) { nextSegment(current, playlist, positionUs, positionUs + ahead, readAhead) }
+                        val speed = player.playbackParameters.speed
+                        val last = previous.takeUnless { Settings.saveData }
+                        val (missing, runUs) = withContext(Dispatchers.IO) {
+                            val until = positionUs + ahead
+                            val (spec, endUs) = nextSegment(current, playlist, positionUs, until, readAhead)
+                            val batch = if (spec == null || percent == 0) emptyList()
+                                else diskBatch(spec, current, playlist, until, last, speed)
+                            batch to endUs
+                        }
                         // A cached video segment alone cannot play ahead of a separately streamed audio track.
                         session.ready = if (manifest?.multivariantPlaylist?.audios?.any { it.url != null } == true) null
                         else Ready(item, bitrate, positionUs / 1000, runUs / 1000, current)
-                        next = missing.takeIf { percent > 0 }
+                        next = missing
                     } else session.ready = null
                     // This file's window full: the next one's opening, once [upcoming] says so.
                     val room = readAhead - current.bytes
-                    val url = if (next == null && percent > 0 && room > 0 && item == player.currentMediaItem) upcoming() else null
-                    if (url != null) next = media(url, bitrate ?: Format.NO_VALUE)?.let {
+                    val url = if (next.isEmpty() && percent > 0 && room > 0 && item == player.currentMediaItem) upcoming() else null
+                    if (url != null) next = listOfNotNull(media(url, bitrate ?: Format.NO_VALUE)?.let {
                         withContext(Dispatchers.IO) { nextSegment(opening, it, 0, OPENING_US, room).first }
-                    }
-                    if (next == null) {
+                    })
+                    previous = null
+                    if (next.isEmpty()) {
                         delay(IDLE)
                         continue
                     }
                     if (item != player.currentMediaItem || bitrate != player.videoFormat?.bitrate) continue
                     val started = SystemClock.elapsedRealtime()
-                    var received = 0L
-                    download(CacheWriter(source, next, buffer) { _, _, bytes -> received += bytes })
+                    val received = if (next.size == 1) readers.first().read(next.first()) else coroutineScope {
+                        next.mapIndexed { i, spec -> async { readers[i].read(spec) } }.awaitAll().sum()
+                    }
+                    previous = readers[next.lastIndex]
                     val now = SystemClock.elapsedRealtime()
                     session.preload.sample((now - started).toInt(), received, now)
                     failures = 0
@@ -292,6 +310,40 @@ object Buffering {
             withContext(NonCancellable + Dispatchers.IO) {
                 current.clear()
                 opening.clear()
+            }
+        }
+    }
+
+    private class DiskReader(sources: CacheDataSource.Factory) {
+        var last: PlaybackDownloads.Request? = null
+        var bytes = 0L
+        private val source by lazy {
+            sources.createDataSourceForDownloading().apply { addTransferListener(PlaybackDownloads.Measure { last = it }) }
+        }
+        private val buffer by lazy { ByteArray(CacheWriter.DEFAULT_BUFFER_SIZE_BYTES) }
+
+        suspend fun read(spec: DataSpec): Long {
+            last = null
+            bytes = 0L
+            download(CacheWriter(source, spec, buffer) { _, _, count -> bytes += count })
+            return bytes
+        }
+    }
+
+    private fun diskBatch(first: DataSpec, window: SegmentWindow, playlist: HlsMediaPlaylist, until: Long,
+                          previous: DiskReader?, speed: Float): List<DataSpec> {
+        val last = previous?.last ?: return listOf(first)
+        val index = window.next
+        if (previous.bytes <= 0 || playlist.wholeSegmentUri(index - 1, until) != last.uri ||
+            playlist.wholeSegmentUri(index, until) != first.uri ||
+            !PlaybackDownloads.canOverlap(last.latencyMs, last.elapsedMs, playlist.segments[index - 1].durationUs, speed)) return listOf(first)
+        return buildList {
+            add(first)
+            for (offset in 1 until PlaybackDownloads.AHEAD) {
+                if ((offset + 1) * previous.bytes > readAhead - window.bytes) break
+                val uri = playlist.wholeSegmentUri(index + offset, until) ?: break
+                if (any { it.uri == uri }) break
+                add(DataSpec(uri))
             }
         }
     }
@@ -483,11 +535,29 @@ object Buffering {
         override fun requiresCacheSpanTouches() = false
     }
 
-    /** Media through the cache, everything else (playlists) straight from the CDN, chosen per request. */
-    private class MediaThroughCache(private val cached: DataSource, private val direct: DataSource) : DataSource {
+    private class MediaThroughCache(
+        private val cached: DataSource?, private val direct: DataSource,
+        private val playback: PlaybackDownloads?, private val ahead: CacheDataSource.Factory?,
+    ) : DataSource {
         private var open: DataSource? = null
 
-        override fun open(dataSpec: DataSpec): Long = (if (dataSpec.uri.isMedia()) cached else direct).also { open = it }.open(dataSpec)
+        init {
+            if (playback != null) cached?.addTransferListener(playback.measure())
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val source = when {
+                dataSpec.uri.isMedia() -> {
+                    if (ahead != null) playback?.beforeRead(dataSpec, ahead)
+                    cached ?: direct
+                }
+                playback != null && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong() ->
+                    warmPlaylist.take(dataSpec.uri.toString(), Api.sessionId, SystemClock.elapsedRealtime())?.let(::ByteArrayDataSource) ?: direct
+                else -> direct
+            }
+            open = source
+            return source.open(dataSpec)
+        }
         override fun read(buffer: ByteArray, offset: Int, length: Int) = open!!.read(buffer, offset, length)
         override fun getUri(): Uri? = open?.uri
         override fun getResponseHeaders(): Map<String, List<String>> = open?.responseHeaders.orEmpty()
@@ -498,7 +568,7 @@ object Buffering {
         }
 
         override fun addTransferListener(transferListener: TransferListener) {
-            cached.addTransferListener(transferListener)
+            cached?.addTransferListener(transferListener)
             direct.addTransferListener(transferListener)
         }
     }

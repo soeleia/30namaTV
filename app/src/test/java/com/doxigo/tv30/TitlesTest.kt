@@ -1,5 +1,6 @@
 package com.doxigo.tv30
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +10,21 @@ import org.junit.Test
 
 class TitlesTest {
     private fun title(options: String) = JSONObject("""{"id": 1, "options": $options}""")
+
+    @Test
+    fun nestedFieldsKeepNumbersAndSkipMissingOrNonTextValues() {
+        val post = JSONObject("""{"id":4,"info":{"age":"  ","year":2025,"flag":true,"missing":null},
+            "image":{"poster":{"webp":{"large":"poster.jpg"}}}}""")
+        assertEquals("4", post.str("id"))
+        assertEquals("2025", post.str("info", "year"))
+        assertEquals("poster.jpg", post.poster)
+        for (key in listOf("age", "flag", "missing", "absent")) assertNull(post.str("info", key))
+        assertNull(post.str("id", "nested"))
+        assertNull(post.str("absent", "nested", "name"))
+        assertNull(post.str("info"))
+        assertEquals(listOf(4, 6), JSONArray().put(post).put(JSONObject.NULL).put(5)
+            .put(JSONObject().put("id", 6)).objects().map { it.titleId })
+    }
 
     @Test
     fun streamsByItsFlag() {

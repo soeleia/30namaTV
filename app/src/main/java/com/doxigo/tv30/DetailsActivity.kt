@@ -27,6 +27,7 @@ import androidx.leanback.widget.ListRow
 import androidx.leanback.widget.ListRowPresenter
 import androidx.leanback.widget.OnItemViewClickedListener
 import androidx.leanback.widget.VerticalGridView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CancellationException
@@ -233,10 +234,12 @@ class DetailsActivity : TvActivity() {
      * (Buffering.warm); and the TV's decoders read, which the player waits on before its first quality (Decoders).
      */
     private fun warm(file: JSONObject?) {
-        val url = file?.let(EpisodeFrames::lowest) ?: return
-        lifecycleScope.launch(Dispatchers.Default) { Decoders.maxHeight }
         warming?.cancel()
-        warming = lifecycleScope.launch { Buffering.warm(applicationContext, url) }
+        if (file == null || Settings.saveData || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        warming = lifecycleScope.launch {
+            val url = withContext(Dispatchers.Default) { Playlists.initial(file, Settings.quality, Settings.audio, Decoders.maxHeight) }
+            if (url != null && session == Api.sessionId) Buffering.warm(applicationContext, url)
+        }
     }
 
     private var warming: Job? = null
@@ -247,7 +250,7 @@ class DetailsActivity : TvActivity() {
         val room = findViewById<View>(R.id.billboard).layoutParams.width
         val facts = title.meta(this, page = true).takeIf { Layout.getDesiredWidth(it, findViewById<TextView>(R.id.bb_meta).paint) <= room }
             ?: title.meta(this, page = true, critics = false)
-        billboard.show(Card(title.englishName, facts, plot = plot(), backdrop = title.cover, localTitle = title.localName, source = title) {})
+        billboard.show(Card(title.englishName, facts, synopsis = plot(), backdrop = title.cover, source = title) {})
         // The genres get their own quieter line under the facts, where the countries and the
         // language follow once `single` brings them; the cast has its own row below.
         val genres = dotted(*title.optJSONArray("genre").objects().mapNotNull { it.str("name") }.take(3).toTypedArray())
@@ -521,7 +524,7 @@ class DetailsActivity : TvActivity() {
         if (revision != episodeRevision || session != Api.sessionId) return
         val built = plan.rows
         if (built.isEmpty()) return run { if (episodeRows.isEmpty()) noteEpisodes(getString(R.string.episodes_none)) }
-        if (preparePlayback) warm(plan.file)
+        if (preparePlayback) warm(plan.file ?: all.firstOrNull())
         playVerb = plan.verb
         resumeLabel = plan.label
         landing = plan.landing
@@ -606,9 +609,9 @@ class DetailsActivity : TvActivity() {
         if (!title.streamable || session != Api.sessionId) return null
         val id = title.titleId
         val free = title.isFree
-        Api.keepStream(id, free, null)
+        val request = Api.beginStream(id, free)
         return runCatching { Api.stream(id, free) }
-            .onSuccess { if (session == Api.sessionId) Api.keepStream(id, free, it) }
+            .also { Api.finishStream(request, it.getOrNull()) }
             .onFailure { if (it is CancellationException) throw it }
     }
 
@@ -636,7 +639,7 @@ class DetailsActivity : TvActivity() {
         Watched.seed(this, files, saved)
         // Left in its credits, a film starts over (UpNext.kt), and Play says «تماشا» again.
         val (index, at) = Watched.upNext(this, files, point?.first ?: -1, point?.second ?: 0L)
-        warm(files.getOrNull(index))
+        warm(files.getOrNull(index) ?: files.firstOrNull())
         // Its length as this TV played it or the server's point implies it, else 30nama's own minutes.
         val length = files.getOrNull(index)?.let { Watched.of(this, it)?.duration }?.takeIf { it > 0 }
             ?: title.obj("info", "time")?.optInt("default")?.let { it * 60L } ?: 0L
