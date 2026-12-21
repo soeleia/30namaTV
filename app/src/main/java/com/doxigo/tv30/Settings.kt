@@ -94,6 +94,18 @@ object Settings {
         get() = prefs.getString("subtitle", null) ?: "fa"
         set(v) = prefs.edit().putString("subtitle", v).apply()
 
+    /** The language shown with [subtitle], or null for one subtitle. The player's Second subtitle writes it too. */
+    var subtitleSecond: String?
+        get() = prefs.getString("subtitle2", null)
+        set(v) = prefs.edit().putString("subtitle2", v).apply()
+
+    val bothSubtitles get() = subtitle != "off" && subtitleSecond.let { it != null && it != subtitle }
+
+    /** Index into R.array.subtitle_gaps and [subtitleGapShare]; between two subtitles. */
+    var subtitleGap: Int
+        get() = prefs.getInt("sub_gap", 0).coerceIn(0, 2)
+        set(v) = prefs.edit().putInt("sub_gap", v).apply()
+
     /** Indexes into R.array.subtitle_sizes, subtitle_colors and subtitle_backgrounds. */
     var subtitleSize: Int
         get() = prefs.getInt("sub_size", 2).coerceIn(0, 4)
@@ -153,6 +165,8 @@ object Settings {
      * Settings sample at 20% ran into the options card above it.
      */
     val subtitleBaselineShare get() = floatArrayOf(0.06f, 0.09f, 0.12f, 0.15f)[subtitlePosition]
+    /** The empty line between two subtitles, as a share of a text line; tight has none. */
+    val subtitleGapShare get() = floatArrayOf(0f, 0.2f, 0.45f)[subtitleGap]
     val subtitleTextColor get() = if (subtitleColor == 1) Color.YELLOW else Color.WHITE
     val subtitleBoxColor get() = when (subtitleBackground) {
         0 -> Color.BLACK

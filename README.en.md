@@ -25,6 +25,7 @@ An unofficial Android TV app for watching 30nama, written in Kotlin on Android's
   - **Find subtitles** searches SubSource for the film or exact episode, plus SubDL and OpenSubtitles if you add their keys. It lists Persian first, and the best match for the playing file first, and loads your pick without stopping playback.
   - **Make Persian subtitles** translates the English subtitle into natural Persian with Claude, OpenAI or Gemini. It takes a few minutes while the film keeps playing, then switches itself on. After an interruption, select it again with the same English subtitle and model. The TV reuses every completed batch.
   - **Subtitle timing** shifts a subtitle that is out of sync earlier or later in quarter-second steps.
+  - **Second subtitle** shows another of the file's subtitles, Persian on top. Each has its own timing. In Settings, set the subtitle language to **Both** and choose the gap between the two.
 
   Persian subtitles show Persian ی, ک and digits, and old Windows-1256 files and files typed for left-to-right players display correctly.
 - **TV home screen.** Continue Watching also appears in the launcher's Play Next row, so you can resume without opening the app. A finished episode gives way to the next one. When a series you watch, or have on Notify me, gets a new episode, the row says so and its Continue Watching poster shows "New episode".

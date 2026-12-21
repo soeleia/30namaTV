@@ -98,6 +98,9 @@
 
     <string name="subtitles">Subtitles</string>
     <string name="subtitle_off">No subtitle</string>
+    <string name="subtitle_second">Second subtitle</string>
+    <string name="subtitle_second_off">None</string>
+    <string name="subtitle_second_error">Couldn\'t load the second subtitle</string>
     <string name="subtitle_style">Subtitle settings</string>
     <string name="subtitle_size">Font size</string>
     <string name="subtitle_color">Color</string>
@@ -137,4 +140,12 @@
 
     <string name="no_internet">Connection to the server was lost.</string>
     <string name="retry">Retry</string>
+    <string name="settings_subtitle_both">Both</string>
+    <string name="settings_subtitle_gap">Gap between subtitles</string>
+    <string name="settings_subtitle_gap_help">The space between the Persian and English subtitles.</string>
+    <string-array name="subtitle_gaps">
+        <item>Tight</item>
+        <item>Narrow</item>
+        <item>Small</item>
+    </string-array>
 </resources>

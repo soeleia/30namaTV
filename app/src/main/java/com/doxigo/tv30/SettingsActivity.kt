@@ -62,6 +62,8 @@ class SettingsActivity : TvActivity() {
         val danger: Boolean = false,
         @StringRes val sub: Int = 0,
         val warn: () -> Boolean = { false },
+        /** Whether the row is on the panel, given what the others say now. */
+        val shown: () -> Boolean = { true },
         val onClick: (() -> Unit)? = null,
     )
 
@@ -193,6 +195,7 @@ class SettingsActivity : TvActivity() {
         if (slide) leave(-dir)
         options.removeAllViews()
         scroll.scrollTo(0, 0)
+        keepClear(0)
         rows.clear()
         if (index == ACCOUNT) {
             options.addView(accountCard())
@@ -206,6 +209,7 @@ class SettingsActivity : TvActivity() {
             }
         }
         stopAtEnds(rows)
+        showRows()
         fit(animate = slide)
         if (!slide) return
         options.alpha = 0f
@@ -277,7 +281,7 @@ class SettingsActivity : TvActivity() {
     /** A hairline against the white card would rule a line along its edge, so the card's two go. */
     private fun seams() {
         for (i in 0 until options.childCount) {
-            val seam = options.getChildAt(i).takeIf { it.tag == SEAM } ?: continue
+            val seam = options.getChildAt(i).takeIf { it.tag == SEAM && it.visibility != View.GONE } ?: continue
             val touching = options.getChildAt(i - 1)?.isFocused == true || options.getChildAt(i + 1)?.isFocused == true
             seam.visibility = if (touching) View.INVISIBLE else View.VISIBLE
         }
@@ -328,12 +332,31 @@ class SettingsActivity : TvActivity() {
             val click = option.onClick ?: return@setOnClickListener
             click()
             bind(row, changed = true)
+            if (showRows()) fit(animate = false)
             describe(option)
         }
         row.setOnKeyListener { _, code, event ->
             code == towardStart && event.action == KeyEvent.ACTION_DOWN && categories.getChildAt(section).requestFocus()
         }
         return row
+    }
+
+    /** Puts on the panel, or takes off it, the rows that depend on others, each with the hairline over it; true if one changed. */
+    private fun showRows(): Boolean {
+        var changed = false
+        rows.forEach { row ->
+            val visibility = if ((row.tag as Option).shown()) View.VISIBLE else View.GONE
+            if (row.visibility == visibility) return@forEach
+            changed = true
+            row.visibility = visibility
+            options.getChildAt(options.indexOfChild(row) - 1)?.takeIf { it.tag == SEAM }?.visibility = visibility
+        }
+        // The last row on the panel may be another now.
+        if (changed) {
+            rows.forEach { it.nextFocusDownId = View.NO_ID }
+            stopAtEnds(rows.filter { it.visibility == View.VISIBLE })
+        }
+        return changed
     }
 
     /** The focused row comes forward a little, 8dp short of the panel's edge; the white card says the rest. */
@@ -513,10 +536,18 @@ class SettingsActivity : TvActivity() {
         val colors = resources.getStringArray(R.array.subtitle_colors)
         val backgrounds = resources.getStringArray(R.array.subtitle_backgrounds)
         val positions = resources.getStringArray(R.array.subtitle_positions)
+        val gaps = resources.getStringArray(R.array.subtitle_gaps)
         return listOf(
             Group(0, listOf(
-                cycle(R.string.settings_subtitle_language, text(R.string.settings_subtitle_language_help), listOf("off", "fa", "en"), { Settings.subtitle }, { Settings.subtitle = it }) {
-                    if (it == "off") getString(R.string.subtitle_off) else Locale.forLanguageTag(it).getDisplayLanguage(Locale.getDefault()).ifEmpty { it }
+                // "both" is Persian with English as the second; either one alone, or none, drops the second.
+                cycle(R.string.settings_subtitle_language, text(R.string.settings_subtitle_language_help), listOf("off", "fa", "en", BOTH),
+                    { if (Settings.bothSubtitles) BOTH else Settings.subtitle },
+                    { Settings.subtitle = if (it == BOTH) "fa" else it; Settings.subtitleSecond = if (it == BOTH) "en" else null }) {
+                    when (it) {
+                        "off" -> getString(R.string.subtitle_off)
+                        BOTH -> getString(R.string.settings_subtitle_both)
+                        else -> Locale.forLanguageTag(it).getDisplayLanguage(Locale.getDefault()).ifEmpty { it }
+                    }
                 },
             )),
             Group(R.string.settings_group_look, listOf(
@@ -524,6 +555,8 @@ class SettingsActivity : TvActivity() {
                 cycle(R.string.subtitle_color, text(R.string.settings_subtitle_color_help), colors.indices.toList(), { Settings.subtitleColor }, { Settings.subtitleColor = it }) { colors[it] },
                 cycle(R.string.subtitle_background, text(R.string.settings_subtitle_background_help), backgrounds.indices.toList(), { Settings.subtitleBackground }, { Settings.subtitleBackground = it }) { backgrounds[it] },
                 cycle(R.string.settings_subtitle_position, text(R.string.settings_subtitle_position_help), positions.indices.toList(), { Settings.subtitlePosition }, { Settings.subtitlePosition = it }) { positions[it] },
+                cycle(R.string.settings_subtitle_gap, text(R.string.settings_subtitle_gap_help), gaps.indices.toList(), { Settings.subtitleGap }, { Settings.subtitleGap = it },
+                    shown = { Settings.bothSubtitles }) { gaps[it] },
             )),
         )
     }
@@ -542,7 +575,11 @@ class SettingsActivity : TvActivity() {
         val em = height * Settings.subtitleHeightShare
         val box = Settings.subtitleBoxColor
         val english = Settings.subtitle == "en"
-        sample.setText(if (english) R.string.settings_sample_en else R.string.settings_sample_fa)
+        sample.text = if (!Settings.bothSubtitles) getString(if (english) R.string.settings_sample_en else R.string.settings_sample_fa) else {
+            // Stacked, ordered and spaced as the player does it.
+            val persian = getString(R.string.settings_sample_fa)
+            spaced(stackSubtitles(persian, "fa", getString(R.string.settings_sample_en), "en"), persian.count { it == '\n' } + 1, Settings.subtitleGapShare)
+        }
         sample.textDirection = if (english) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_RTL
         sample.setTextSize(TypedValue.COMPLEX_UNIT_PX, em)
         sample.setTextColor(Settings.subtitleTextColor)
@@ -556,11 +593,28 @@ class SettingsActivity : TvActivity() {
         val baseline = (height * Settings.subtitleBaselineShare).toInt()
         params.bottomMargin = baseline - sample.paint.fontMetricsInt.descent
         sample.requestLayout()
+        // Two subtitles stand tall enough to cover rows: the panel ends above them and scrolls instead.
+        keepClear(if (!Settings.bothSubtitles) 0 else {
+            val unbounded = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            sample.measure(View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.AT_MOST), unbounded)
+            params.bottomMargin + sample.measuredHeight
+        })
         // Only the baseline's own move: a size change keeps it put, so the line doesn't bob.
         if (baseline == was || sample.visibility != View.VISIBLE || Motion.fast) return
         sample.translationY = Motion.travel(baseline - was + sample.translationY) // from where it shows, mid-glide too
         if (Motion.reduced) sample.alpha = 0f
         sample.animate().alpha(1f).translationY(0f).setStartDelay(0).setInterpolator(Motion.easeOut).setDuration(Motion.ENTER).start()
+    }
+
+    /** Ends the panel's scroll at least [height] above the screen's bottom edge; 0 gives it the whole page. */
+    private fun keepClear(height: Int) {
+        val params = scroll.layoutParams as LinearLayout.LayoutParams
+        val margin = (height - (scroll.parent.parent as View).let { page.height - it.bottom }).coerceAtLeast(0)
+        if (params.bottomMargin == margin) return
+        params.bottomMargin = margin
+        scroll.requestLayout()
+        // The focused row may now be under the new edge.
+        scroll.post { options.findFocus()?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), true) } }
     }
 
     private val homeOptions by lazy { HomeOptions(this) }
@@ -947,10 +1001,10 @@ class SettingsActivity : TvActivity() {
     /** A setting OK steps through: [base], plus the value set now if it is none of them (one the player saved). */
     private fun <T> cycle(
         @StringRes label: Int, help: () -> CharSequence, base: List<T>, get: () -> T, set: (T) -> Unit,
-        note: () -> CharSequence? = { null }, ahead: (() -> Float)? = null, name: (T) -> CharSequence,
+        note: () -> CharSequence? = { null }, ahead: (() -> Float)? = null, shown: () -> Boolean = { true }, name: (T) -> CharSequence,
     ): Option {
         val values = (base + get()).distinct()
-        return Option(label, help, value = { name(get()) }, values = values.map(name), current = { values.indexOf(get()) }, note = note, ahead = ahead) {
+        return Option(label, help, value = { name(get()) }, values = values.map(name), current = { values.indexOf(get()) }, note = note, ahead = ahead, shown = shown) {
             set(values[(values.indexOf(get()) + 1) % values.size])
         }
     }
@@ -974,6 +1028,8 @@ class SettingsActivity : TvActivity() {
         private const val UPDATE_ROW = 6
         private const val ACCOUNT = 4
         private const val SEAM = "seam"
+        /** The language row's value for Persian and English together. */
+        private const val BOTH = "both"
         /**
          * A row's lift: 2.7% of a 296dp row is 4dp a side, so its white card stops 8dp inside the
          * panel's edge (12dp padding), where its 12dp corner runs parallel to the panel's 20dp.

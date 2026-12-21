@@ -196,10 +196,10 @@ object PlaybackChecks {
             // A series keeps its speed and its own subtitle's timing: across episodes, and into the next viewing.
             runOnMainSync {
                 call(fragment, "applySpeed", 1.5f)
-                call(fragment, "nudge", 250L)
+                call(fragment, "nudge", 250L, false)
             }
             press(KeyEvent.KEYCODE_CHANNEL_UP)
-            await("The next episode lost the subtitle's timing") { playing() == "three" && call(fragment, "offset") == 250L }
+            await("The next episode lost the subtitle's timing") { playing() == "three" && call(fragment, "offset", false) == 250L }
 
             // The last episode's end, nothing after it: a beat on its last frame, then back to the page beneath.
             check(press(KeyEvent.KEYCODE_BACK)) { "Back did not close the timer's page" } // the player stays under an open panel
@@ -216,7 +216,7 @@ object PlaybackChecks {
             await("The next viewing lost the series' speed and timing", 15_000) {
                 val found = again.supportFragmentManager.findFragmentById(android.R.id.content) as? PlayerFragment
                 found != null && field(found, "glue") != null &&
-                    (field(found, "player") as ExoPlayer).playbackParameters.speed == 1.5f && call(found, "offset") == 250L
+                    (field(found, "player") as ExoPlayer).playbackParameters.speed == 1.5f && call(found, "offset", false) == 250L
             }
             result.putString("stream", "PASS: screen lit only while playing, previous restarts first, channel keys, next episode without a credits mark, sleep timer end and time, a series' speed and subtitle timing kept, the last episode's end closing the player\n")
         } catch (error: Throwable) {
@@ -244,6 +244,7 @@ object PlaybackChecks {
         when (it) {
             is Float -> Float::class.javaPrimitiveType
             is Long -> Long::class.javaPrimitiveType
+            is Boolean -> Boolean::class.javaPrimitiveType
             else -> it.javaClass
         }
     }.toTypedArray()).apply { isAccessible = true }.invoke(instance, *args)

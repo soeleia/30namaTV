@@ -180,6 +180,7 @@
         android:layout_gravity="bottom|center_horizontal"
         android:fontFamily="@font/vazirmatn_medium"
         android:includeFontPadding="false"
-        android:maxLines="1"
+        android:gravity="center_horizontal"
+        android:lineSpacingMultiplier="0.9"
         android:visibility="gone" />
 </FrameLayout>

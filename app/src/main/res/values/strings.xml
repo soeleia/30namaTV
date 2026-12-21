@@ -109,6 +109,9 @@
 
     <string name="subtitles">زیرنویس</string>
     <string name="subtitle_off">بدون زیرنویس</string>
+    <string name="subtitle_second">زیرنویس دوم</string>
+    <string name="subtitle_second_off">بدون زیرنویس دوم</string>
+    <string name="subtitle_second_error">زیرنویس دوم باز نشد</string>
     <string name="subtitle_style">ظاهر زیرنویس</string>
     <string name="subtitle_size">اندازهٔ متن</string>
     <string name="subtitle_color">رنگ متن</string>
@@ -153,4 +156,12 @@
 
     <string name="no_internet">ارتباط با سرور برقرار نشد.</string>
     <string name="retry">تلاش دوباره</string>
+    <string name="settings_subtitle_both">هر دو</string>
+    <string name="settings_subtitle_gap">فاصلهٔ دو زیرنویس</string>
+    <string name="settings_subtitle_gap_help">فاصلهٔ میان زیرنویس فارسی و انگلیسی.</string>
+    <string-array name="subtitle_gaps">
+        <item>چسبیده</item>
+        <item>کم</item>
+        <item>متوسط</item>
+    </string-array>
 </resources>

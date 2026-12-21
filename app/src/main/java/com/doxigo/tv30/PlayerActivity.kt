@@ -73,7 +73,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -207,8 +208,8 @@ class PlayerFragment : VideoSupportFragment() {
         session = PlayerSession(context, player, ::previousEpisode, ::nextEpisode)
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                if (retimed && events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_IS_PLAYING_CHANGED)) {
-                    timingChanged.trySend(Unit)
+                if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_IS_PLAYING_CHANGED)) {
+                    timingChanged.value++
                 }
             }
 
@@ -290,6 +291,7 @@ class PlayerFragment : VideoSupportFragment() {
         cues = CueView(context)
         root.addView(cues, 2, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.8f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         applySubtitleStyle()
+        drawCues()
         addSkip(root)
         // Buffering shows in the top start corner, where nothing else ever sits (the subtitles, the
         // controls' title, the panel and the skip pill all keep below or to the end): Leanback's
@@ -1256,8 +1258,29 @@ class PlayerFragment : VideoSupportFragment() {
      * ponytail: explicit `line:`/`position:` settings are ignored; honour top-half ones if a file ever uses them.
      */
     private fun showCues(list: List<Cue>) {
-        val text = list.joinToString("\n") { it.text ?: "" }
-        cues.text = text
+        firstCues = list
+        drawCues()
+    }
+
+    private var firstCues: List<Cue> = emptyList()
+    private var secondCues: List<Cue> = emptyList()
+
+    /** Both subtitles in the one view, so they share its box and move as one; either alone sits in the bottom spot. */
+    private fun drawCues() {
+        // A stream answer already in hand plays before there is a view (onViewCreated draws then).
+        if (!::cues.isInitialized) return
+        fun joined(list: List<Cue>) = list.joinToString("\n") { it.text ?: "" }
+        val first = joined(firstCues)
+        val second = joined(secondCues)
+        // With no second subtitle chosen, the first is drawn as it is, in the view's own direction.
+        val text = if (secondFor == null) first
+        else stackSubtitles(first, shownSubtitle()?.language, second, secondSubtitle()?.language)
+        // The gap goes under the upper subtitle's lines, and only when both have some.
+        val upper = if (secondFor != null && first.isNotBlank() && second.isNotBlank()) {
+            val secondOnTop = secondSubtitle()?.language == "fa" && shownSubtitle()?.language != "fa"
+            (if (secondOnTop) second else first).count { it == '\n' } + 1
+        } else 0
+        cues.text = spaced(text, upper, Settings.subtitleGapShare)
         cues.visibility = if (text.isBlank()) View.INVISIBLE else View.VISIBLE
     }
 
@@ -1389,7 +1412,10 @@ class PlayerFragment : VideoSupportFragment() {
                         panel.push(translatePage)
                     }
                 },
-                Choice(getString(R.string.subtitle_timing), null, timingText(offset())) { panel.push(::subtitleTiming) }.takeIf { current != "off" },
+                Choice(getString(R.string.subtitle_timing), null, timingText(offset())) { panel.push(firstTimingPage) }.takeIf { current != "off" },
+                Choice(getString(R.string.subtitle_second), null, secondSubtitle()?.label ?: getString(R.string.subtitle_second_off)) {
+                    panel.push(secondPage)
+                }.takeIf { secondChoices().isNotEmpty() },
                 Choice(getString(R.string.subtitle_style), null) { panel.push(::appearance) },
             )),
         )
@@ -1523,6 +1549,43 @@ class PlayerFragment : VideoSupportFragment() {
             .build()
     }
 
+    // ---- Second subtitle: another language under or over the first, Persian on top. ----
+
+    /** What can show beside the first: every subtitle of this file in another language; none while subtitles are turned off. */
+    private fun secondChoices(): List<MediaItem.SubtitleConfiguration> {
+        if (finds.picked == null && prefs.getString("subtitle", "fa") == "off") return emptyList()
+        val first = shownSubtitle()?.language
+        return (file?.let(::ownSubtitles).orEmpty() + finds.added.values).filter { it.language != first }
+    }
+
+    /**
+     * The one picked from the sites for this file, else the saved language's; null shows one subtitle.
+     * With no first one (this file has none in the saved language), it shows alone.
+     */
+    private fun secondSubtitle(): MediaItem.SubtitleConfiguration? {
+        val id = finds.second ?: prefs.getString("subtitle2", null) ?: return null
+        return secondChoices().firstOrNull { it.id == id }
+    }
+
+    /** One of 30nama's languages is saved for later titles; a found one is for this file alone; null turns it off. */
+    private fun applySecond(subtitle: MediaItem.SubtitleConfiguration?) {
+        val found = subtitle != null && subtitle in finds.added.values
+        finds.second = subtitle?.id?.takeIf { found }
+        if (!found) prefs.edit().putString("subtitle2", subtitle?.id).apply()
+        retime()
+        panel.refresh()
+    }
+
+    private fun secondSubtitles(): Page {
+        val current = secondSubtitle()
+        val choices = Group(null, listOf(Choice(getString(R.string.subtitle_second_off), current == null) { applySecond(null) }) +
+            secondChoices().map { Choice(it.label.orEmpty(), it.id == current?.id) { applySecond(it) } })
+        val timing = current?.let {
+            Group(null, listOf(Choice(getString(R.string.subtitle_timing), null, timingText(offset(second = true))) { panel.push(secondTimingPage) }))
+        }
+        return Page(getString(R.string.subtitle_second), listOf(listOfNotNull(choices, timing)))
+    }
+
     /** A subtitle language ("fa", "en"…) or "off", saved for later titles. */
     private fun applySubtitle(language: String) {
         finds.picked = null
@@ -1545,6 +1608,8 @@ class PlayerFragment : VideoSupportFragment() {
         val added = LinkedHashMap<Subtitles.Found, MediaItem.SubtitleConfiguration>()
         /** The added subtitle showing now, by its configuration's id; null leaves it to the saved language. */
         var picked: String? = null
+        /** The added subtitle picked as the second one, by id. */
+        var second: String? = null
         /** Persian being made ([translate]): the job, what it is doing while it runs, and why it stopped. */
         var translation: Job? = null
         var translating: String? = null
@@ -1563,6 +1628,9 @@ class PlayerFragment : VideoSupportFragment() {
     private val findPage: () -> Page = { foundSubtitles() }
     private val subtitlesPage: () -> Page = { audioAndSubtitles() }
     private val translatePage: () -> Page = { translation() }
+    private val secondPage: () -> Page = { secondSubtitles() }
+    private val firstTimingPage: () -> Page = { subtitleTiming(second = false) }
+    private val secondTimingPage: () -> Page = { subtitleTiming(second = true) }
 
     /**
      * What plays, as the subtitle sites know it: by the IMDb id 30nama links (a series' own, with
@@ -1853,7 +1921,11 @@ class PlayerFragment : VideoSupportFragment() {
     /** The subtitle [timing] is loading or following, by [timingKey]. */
     private var timingFor: String? = null
     private var timing: Job? = null
-    private val timingChanged = Channel<Unit>(Channel.CONFLATED)
+    /** Bumped when the playhead or an offset jumps: each follower ([follow]) then looks again. */
+    private val timingChanged = MutableStateFlow(0)
+    /** The second subtitle's follower and which subtitle it is for, by [timingKey]. */
+    private var secondFor: String? = null
+    private var secondJob: Job? = null
     /** ExoPlayer's text track is off and [timing] draws the cues. */
     private var retimed = false
 
@@ -1879,7 +1951,8 @@ class PlayerFragment : VideoSupportFragment() {
         return (ownSubtitles(f) + finds.added.values).firstOrNull { it.id == id }
     }
 
-    private fun offset() = shownSubtitle()?.let { offsets[timingKey(it)] } ?: 0L
+    private fun offset(second: Boolean = false) =
+        (if (second) secondSubtitle() else shownSubtitle())?.let { offsets[timingKey(it)] } ?: 0L
 
     /**
      * The shown subtitle at its offset. At none ExoPlayer draws it, exactly as before there was an
@@ -1888,11 +1961,12 @@ class PlayerFragment : VideoSupportFragment() {
      * at once: no reload, no re-buffer. Called whenever the subtitle or its offset may have changed.
      */
     private fun retime() {
+        retimeSecond()
         val subtitle = shownSubtitle() ?: return untime()
         val key = timingKey(subtitle)
         if ((offsets[key] ?: 0L) == 0L) return untime()
         if (key == timingFor) {
-            timingChanged.trySend(Unit)
+            timingChanged.value++
             return
         }
         untime()
@@ -1912,19 +1986,60 @@ class PlayerFragment : VideoSupportFragment() {
             }
             retimed = true
             applyTrackPreferences()
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                var shown: List<Cue>? = null
-                while (true) {
-                    val at = (player.currentPosition - (offsets[key] ?: 0L)) * 1000
-                    val now = timed.at(at)
-                    if (now != shown) showCues(now)
-                    shown = now
-                    val next = timed.next(at)
-                    if (player.isPlaying && next != null) {
-                        val waitMs = kotlin.math.ceil((next - at) / (1000.0 * player.playbackParameters.speed)).toLong()
-                        withTimeoutOrNull(waitMs.coerceAtLeast(1)) { timingChanged.receive() }
-                    } else timingChanged.receive()
-                }
+            follow(timed, key, ::showCues)
+        }
+    }
+
+    /**
+     * The second subtitle: ExoPlayer plays one text track, so this one is always read ([cuesOf]) and
+     * followed from here, at its own offset.
+     */
+    private fun retimeSecond() {
+        val subtitle = secondSubtitle()
+        val key = subtitle?.let(::timingKey)
+        if (key == secondFor) {
+            timingChanged.value++
+            drawCues() // the first one may have changed language
+            return
+        }
+        secondJob?.cancel()
+        secondFor = key
+        secondCues = emptyList()
+        drawCues()
+        if (subtitle == null || key == null) return
+        secondJob = lifecycleScope.launch {
+            val timed = runCatching {
+                val groups = cuesOf(subtitle)
+                withContext(Dispatchers.Default) { CueTimeline(groups) }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                secondFor = null
+                drawCues()
+                requireContext().toast(getString(R.string.subtitle_second_error))
+                return@launch
+            }
+            follow(timed, key) {
+                secondCues = it
+                drawCues()
+            }
+        }
+    }
+
+    /** [timed]'s cues against the playhead, at [key]'s offset, to [show], for as long as the screen does. */
+    private suspend fun follow(timed: CueTimeline, key: String, show: (List<Cue>) -> Unit) {
+        repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var shown: List<Cue>? = null
+            while (true) {
+                val seen = timingChanged.value
+                val at = (player.currentPosition - (offsets[key] ?: 0L)) * 1000
+                val now = timed.at(at)
+                if (now != shown) show(now)
+                shown = now
+                val next = timed.next(at)
+                if (player.isPlaying && next != null) {
+                    val waitMs = kotlin.math.ceil((next - at) / (1000.0 * player.playbackParameters.speed)).toLong()
+                    withTimeoutOrNull(waitMs.coerceAtLeast(1)) { timingChanged.first { it != seen } }
+                } else timingChanged.first { it != seen }
             }
         }
     }
@@ -1965,24 +2080,24 @@ class PlayerFragment : VideoSupportFragment() {
      * lands, and the note what it adds up to. Once moved, a third row puts it back. Its own page, not
      * Left and Right on the Subtitles row: those move between the panel's columns.
      */
-    private fun subtitleTiming(): Page {
-        val offset = offset()
+    private fun subtitleTiming(second: Boolean): Page {
+        val offset = offset(second)
         val steps = Group(null, listOf(
-            Choice(getString(R.string.subtitle_earlier), false, getString(R.string.subtitle_earlier_hint)) { nudge(-TIMING_STEP_MS) },
-            Choice(getString(R.string.subtitle_later), false, getString(R.string.subtitle_later_hint)) { nudge(TIMING_STEP_MS) },
+            Choice(getString(R.string.subtitle_earlier), false, getString(R.string.subtitle_earlier_hint)) { nudge(-TIMING_STEP_MS, second) },
+            Choice(getString(R.string.subtitle_later), false, getString(R.string.subtitle_later_hint)) { nudge(TIMING_STEP_MS, second) },
         ))
-        val reset = Group(null, listOf(Choice(getString(R.string.subtitle_timing_none), false) { nudge(0) })).takeIf { offset != 0L }
+        val reset = Group(null, listOf(Choice(getString(R.string.subtitle_timing_none), false) { nudge(0, second) })).takeIf { offset != 0L }
         return Page(getString(R.string.subtitle_timing), listOf(listOfNotNull(steps, reset)), note = timingText(offset))
     }
 
     /** Moves the shown subtitle [by] ms, up to [TIMING_MAX_MS] either way; 0 puts it back on its own times. */
-    private fun nudge(by: Long) {
-        shownSubtitle()?.let { subtitle ->
+    private fun nudge(by: Long, second: Boolean) {
+        (if (second) secondSubtitle() else shownSubtitle())?.let { subtitle ->
             val key = timingKey(subtitle)
             val offset = if (by == 0L) 0L else ((offsets[key] ?: 0L) + by).coerceIn(-TIMING_MAX_MS, TIMING_MAX_MS)
             if (offset == 0L) offsets.remove(key) else offsets[key] = offset
-            // Not picked from the sites, it is one of 30nama's own (currentSubtitle).
-            if (finds.picked == null) prefs.edit().apply { if (offset == 0L) remove(timingPref(subtitle)) else putLong(timingPref(subtitle), offset) }.apply()
+            // Only 30nama's own keep it with the title.
+            if (subtitle !in finds.added.values) prefs.edit().apply { if (offset == 0L) remove(timingPref(subtitle)) else putLong(timingPref(subtitle), offset) }.apply()
             retime()
         }
         panel.refresh()

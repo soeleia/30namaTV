@@ -11,6 +11,7 @@ import android.text.style.StyleSpan
 import android.graphics.Typeface
 import android.view.View
 import android.view.ViewGroup
+import android.widget.TextView
 import android.widget.FrameLayout
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -34,6 +35,8 @@ object SubtitleChecks {
         val originalLocale = Locale.getDefault()
         val prefs = targetContext.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
         val originalSubtitle = prefs.getString("subtitle", null)
+        val originalSecondSubtitle = prefs.getString("subtitle2", null)
+        val originalGap = prefs.getInt("sub_gap", 0)
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         val client = silentPlayerClient().addInterceptor { chain ->
             check(chain.request().url.pathSegments.last() == "stream")
@@ -46,7 +49,7 @@ object SubtitleChecks {
                     clientField.set(Api, client)
                     Api.user = null
                     Api.language = language
-                    prefs.edit().putString("subtitle", "fa").apply()
+                    prefs.edit().putString("subtitle", "fa").remove("subtitle2").remove("sub_gap").apply()
                 }
                 activity = startActivitySync(PlayerActivity.intent(targetContext, 1, true)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PlayerActivity
@@ -110,8 +113,10 @@ object SubtitleChecks {
                 }
                 await("Player did not close") { host.isDestroyed }
                 activity = null
+                both(language, prefs, clientField)
+                settings(language, prefs)
             }
-            result.putString("stream", "PASS: centered resting/visible-controls subtitles, RTL/LTR punctuation, Latin names, numbers, bidi controls, stacked cues, and LTR- and RTL-typed Persian files' letters and closing marks, Latin lines' included\n")
+            result.putString("stream", "PASS: centered resting/visible-controls subtitles, RTL/LTR punctuation, Latin names, numbers, bidi controls, stacked cues, two subtitles at once with Persian on top and a gap between them, Settings' Both with its preview and gap row, and LTR- and RTL-typed Persian files' letters and closing marks, Latin lines' included\n")
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
             resultCode = Activity.RESULT_CANCELED
@@ -119,7 +124,7 @@ object SubtitleChecks {
             runOnMainSync { activity?.finish() }
             await("Player did not close") { activity?.isDestroyed != false }
             runOnMainSync {
-                prefs.edit().putString("subtitle", originalSubtitle).apply()
+                prefs.edit().putString("subtitle", originalSubtitle).putString("subtitle2", originalSecondSubtitle).putInt("sub_gap", originalGap).apply()
                 Api.user = originalUser
                 Api.language = originalLanguage
                 Locale.setDefault(originalLocale)
@@ -128,6 +133,175 @@ object SubtitleChecks {
             client.dispatcher.cancelAll()
         }
         finish(resultCode, result)
+    }
+
+    /**
+     * Both of a file's subtitles at once, each read and followed for real: Persian on top whichever is
+     * first, over the controls as one; with the second off, or only one in the file, a single line.
+     */
+    @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+    private fun Instrumentation.both(language: String, prefs: android.content.SharedPreferences, clientField: java.lang.reflect.Field) {
+        fun stream(subtitles: String) = """{"success":true,"result":{"info":{"title":{"english":"Two subtitles"}},"hls":[{"info":{"file_id":"two"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{$subtitles}}}]}}"""
+        val en = "\"en\":\"https://fixture.invalid/en.srt\""
+        val fa = "\"fa\":\"https://fixture.invalid/fa.srt\""
+        PlayerActivity.testMediaSource = {
+            androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
+        }
+        try {
+            for ((case, files) in listOf("both" to "$fa,$en", "english-only" to en)) {
+                val client = silentPlayerClient().addInterceptor { chain ->
+                    val path = chain.request().url.pathSegments.last()
+                    val body = when (path) {
+                        "en.srt" -> "1\n00:00:00,000 --> 00:04:00,000\nWhere did you go?\n"
+                        "fa.srt" -> "1\n00:00:00,000 --> 00:04:00,000\nکجا رفتی؟\n"
+                        else -> stream(files)
+                    }
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+                }.build()
+                runOnMainSync {
+                    clientField.set(Api, client)
+                    // The step this check moves Persian by is kept with the title: forget the last run's.
+                    prefs.edit().putString("subtitle", "fa").putString("subtitle2", "en")
+                        .remove("timing.${"$language $case".hashCode()}.fa").apply()
+                }
+                val host = startActivitySync(PlayerActivity.intent(targetContext, "$language $case".hashCode(), true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PlayerActivity
+                lateinit var fragment: PlayerFragment
+                lateinit var cues: CueView
+                val english = "\u2066Where did you go?\u2069"
+                await("$case: the second subtitle did not show") {
+                    val found = host.supportFragmentManager.findFragmentById(android.R.id.content) as? PlayerFragment
+                    val root = found?.view as? ViewGroup
+                    if (root?.findViewById<View>(androidx.leanback.R.id.transport_row)?.height?.let { it > 0 } != true) false else {
+                        fragment = checkNotNull(found)
+                        cues = field(fragment, "cues") as CueView
+                        cues.text.toString() == english
+                    }
+                }
+                if (case == "both") {
+                    // Moved a step, the first is drawn from its file too (the fixture gives ExoPlayer none).
+                    runOnMainSync {
+                        fragment.javaClass.getDeclaredMethod("nudge", Long::class.java, Boolean::class.java).apply { isAccessible = true }.invoke(fragment, -250L, false)
+                    }
+                    await("Persian did not sit over English") { cues.text.toString() == "\u2067کجا رفتی؟\u2069\n$english" }
+                    runOnMainSync { fragment.hideControlsOverlay(false) }
+                    await("Two subtitles did not rest centered") { !fragment.isControlsOverlayVisible && centered(fragment, cues) }
+                    SystemClock.sleep(1500)
+                    capture("subtitles-both-$language")
+                    runOnMainSync { fragment.showControlsOverlay(false) }
+                    await("Two subtitles did not rise over the controls") { centered(fragment, cues) && aboveControls(fragment, cues) }
+                    SystemClock.sleep(1500)
+                    capture("subtitles-both-controls-$language")
+                    var lines = 0
+                    runOnMainSync {
+                        lines = cues.layout.lineCount
+                        prefs.edit().putInt("sub_gap", 2).apply()
+                        fragment.javaClass.getDeclaredMethod("drawCues").apply { isAccessible = true }.invoke(fragment)
+                    }
+                    await("The gap did not part the two subtitles") { cues.layout?.lineCount == lines + 1 && centered(fragment, cues) }
+                    SystemClock.sleep(1500)
+                    capture("subtitles-gap-$language")
+                    runOnMainSync { prefs.edit().remove("sub_gap").apply() }
+                    for ((page, name) in listOf("subtitlesPage" to "menu", "secondPage" to "second-menu")) {
+                        runOnMainSync {
+                            val open = fragment.javaClass.declaredMethods.first { it.name == "openPanel" }.apply { isAccessible = true }
+                            open.invoke(fragment, field(fragment, page))
+                        }
+                        SystemClock.sleep(1500)
+                        capture("subtitles-$name-$language")
+                    }
+                    runOnMainSync {
+                        val apply = fragment.javaClass.declaredMethods.first { it.name == "applySecond" }.apply { isAccessible = true }
+                        apply.invoke(fragment, null)
+                        check(cues.text.toString() == "کجا رفتی؟") { "Turning the second off left ${cues.text}" }
+                        check(!Settings.bothSubtitles) { "Settings still had both with the second off" }
+                        val choices = fragment.javaClass.getDeclaredMethod("secondChoices").apply { isAccessible = true }
+                        apply.invoke(fragment, (choices.invoke(fragment) as List<*>).single())
+                        check(Settings.bothSubtitles) { "The player's second subtitle did not reach Settings" }
+                    }
+                }
+                runOnMainSync { host.finish() }
+                await("Player did not close") { host.isDestroyed }
+                client.dispatcher.cancelAll()
+                if (case == "both") {
+                    val settings = subtitleSettings()
+                    await("Settings did not show the player's two subtitles as Both") {
+                        settingsRow(settings, R.string.settings_subtitle_language).findViewById<TextView>(R.id.settings_value).text.toString() ==
+                            settings.getString(R.string.settings_subtitle_both) && settingsRow(settings, R.string.settings_subtitle_gap).isShown
+                    }
+                    runOnMainSync { settings.finish() }
+                    await("Settings did not close") { settings.isDestroyed }
+                }
+            }
+        } finally {
+            PlayerActivity.testMediaSource = null
+        }
+    }
+
+    /** Settings' subtitle section: OK steps the language to Both, which adds the gap row and a second line to the preview. */
+    private fun Instrumentation.settings(language: String, prefs: android.content.SharedPreferences) {
+        runOnMainSync { prefs.edit().putString("subtitle", "en").remove("subtitle2").remove("sub_gap").apply() }
+        val host = subtitleSettings()
+        val sample = host.findViewById<TextView>(R.id.settings_sample)
+        fun gapRow() = settingsRow(host, R.string.settings_subtitle_gap)
+        await("The gap row showed with one subtitle") { sample.isShown && !gapRow().isShown && sample.layout?.lineCount == 1 }
+        runOnMainSync { check(checkNotNull(host.currentFocus).performClick()) }
+        await("Both did not add the gap row and a second line") {
+            prefs.getString("subtitle", null) == "fa" && prefs.getString("subtitle2", null) == "en" &&
+                gapRow().isShown && sample.layout?.lineCount == 2
+        }
+        SystemClock.sleep(1500)
+        capture("settings-both-$language")
+        runOnMainSync { check(gapRow().requestFocus()) }
+        repeat(2) { runOnMainSync { check(gapRow().performClick()) } }
+        await("The preview did not take the gap") { prefs.getInt("sub_gap", 0) == 2 && sample.layout?.lineCount == 3 }
+        SystemClock.sleep(1500)
+        capture("settings-gap-$language")
+        fun top(view: View) = IntArray(2).also(view::getLocationOnScreen)[1]
+        runOnMainSync {
+            val options = host.findViewById<ViewGroup>(R.id.settings_options)
+            check(options.getChildAt(options.childCount - 1).requestFocus())
+        }
+        await("The gap is not the last row") { host.currentFocus === gapRow() && gapRow().nextFocusDownId == gapRow().id }
+        await("Two preview lines covered the last row") {
+            val row = checkNotNull(host.currentFocus)
+            top(row) + row.height <= top(sample)
+        }
+        SystemClock.sleep(1500)
+        capture("settings-last-row-$language")
+        runOnMainSync {
+            val row = settingsRow(host, R.string.settings_subtitle_language)
+            check(row.requestFocus())
+            check(row.performClick())
+        }
+        await("Leaving Both kept the second subtitle, its row or its preview line") {
+            prefs.getString("subtitle", null) == "off" && prefs.getString("subtitle2", null) == null &&
+                !gapRow().isShown && sample.layout?.lineCount == 1
+        }
+        runOnMainSync {
+            val position = settingsRow(host, R.string.settings_subtitle_position)
+            check(position.requestFocus())
+            check(position.nextFocusDownId == position.id) { "Down left the list past its new last row" }
+        }
+        sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        await("Down moved off the last row") { host.currentFocus === settingsRow(host, R.string.settings_subtitle_position) }
+        SystemClock.sleep(1500)
+        capture("settings-off-$language")
+        runOnMainSync { host.finish() }
+        await("Settings did not close") { host.isDestroyed }
+    }
+
+    private fun Instrumentation.subtitleSettings(): Activity {
+        val host = startActivitySync(Intent(targetContext, SettingsActivity::class.java)
+            .putExtra("section", 1).putExtra("row", 0).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitForIdleSync()
+        return host
+    }
+
+    private fun settingsRow(host: Activity, label: Int): View {
+        val options = host.findViewById<ViewGroup>(R.id.settings_options)
+        return (0 until options.childCount).map(options::getChildAt).first {
+            it.findViewById<TextView>(R.id.settings_label)?.text?.toString() == host.getString(label)
+        }
     }
 
     /**

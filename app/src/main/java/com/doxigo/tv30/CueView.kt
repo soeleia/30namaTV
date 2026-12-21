@@ -7,6 +7,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.View
 import android.widget.TextView
@@ -104,4 +107,32 @@ internal class CueTimeline(groups: List<CuesWithTiming>) {
         }
         return low
     }
+}
+
+private val RTL_LANGUAGES = setOf("fa")
+
+/** [text] with an empty line [gap] of a text line tall after its first [lines] lines. */
+internal fun spaced(text: String, lines: Int, gap: Float): CharSequence {
+    var cut = -1
+    repeat(lines) { cut = text.indexOf('\n', cut + 1).takeIf { it >= 0 } ?: return text }
+    if (gap <= 0f || cut < 0) return text
+    return SpannableStringBuilder(text).apply {
+        insert(cut + 1, " \n")
+        setSpan(RelativeSizeSpan(gap), cut + 1, cut + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+}
+
+/**
+ * Two subtitles as one text: Persian on top, else [first] over [second]; an empty one leaves no line.
+ * Each line is isolated in its own language's direction, whatever the view's is.
+ */
+internal fun stackSubtitles(first: String, firstLanguage: String?, second: String, secondLanguage: String?): String {
+    fun isolated(text: String, language: String?): String {
+        if (text.isBlank()) return ""
+        val open = if (language in RTL_LANGUAGES) '\u2067' else '\u2066'
+        return text.split('\n').joinToString("\n") { "$open$it\u2069" }
+    }
+    val lines = listOf(isolated(first, firstLanguage), isolated(second, secondLanguage))
+    val ordered = if (secondLanguage == "fa" && firstLanguage != "fa") lines.reversed() else lines
+    return ordered.filter { it.isNotEmpty() }.joinToString("\n")
 }
