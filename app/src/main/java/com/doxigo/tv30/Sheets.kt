@@ -414,7 +414,7 @@ fun FragmentActivity.quickActions(title: JSONObject) {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
                     info.isCheckable = true
-                    info.isChecked = Library.has(group, title.titleId)
+                    info.isChecked = Library.shows(group, title.titleId)
                 }
             })
         }
@@ -426,9 +426,9 @@ fun FragmentActivity.quickActions(title: JSONObject) {
             toggle.text = getString(label)
             return@forEach
         }
-        val has = Library.has(group, title.titleId)
-        toggle.text = getString(if (has) outOf else into)
-        toggle.icon(if (has) on else off)
+        val inList = Library.shows(group, title.titleId)
+        toggle.text = getString(if (inList) outOf else into)
+        toggle.icon(if (inList) on else off)
     }
     mark()
     if (lists.isNotEmpty() && !Library.ready) lifecycleScope.launch {
@@ -464,12 +464,12 @@ fun FragmentActivity.quickActions(title: JSONObject) {
     val sheet = Sheet(this, card, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER), SCRIM_ALERT, dy = 16 * dp)
     more.setOnClickListener { sheet.close { openDetails(title) } }
     for ((group, toggle) in lists) toggle.setOnClickListener {
-        // Library flips its state before it suspends, so the label and icon change at once (and
+        // Library shows what the press wants before it suspends, so the label and icon change at once (and
         // TalkBack's click reads the new state).
         // Its label names the list and what a press now does, so only a failure needs the notice: one
         // for a press that worked sat over the card's last action.
         toggleList(group, title.titleId, quiet = true) {
-            mark() // a flip the server did not take is undone, one that waited for the lists is made
+            mark() // a flip the server did not take is undone
         }
         mark()
     }
@@ -501,14 +501,14 @@ private val LISTS = mapOf(
 internal fun Activity.toggleList(group: String, id: Int, quiet: Boolean = false, then: (taken: Boolean) -> Unit) {
     val list = getString(LISTS.getValue(group)[0])
     // What the press asked for, as the icon showed it: the words for one that failed.
-    val adding = !Library.has(group, id)
+    val adding = !Library.shows(group, id)
     // The write outlives the page, but ends with its account.
     Api.accountScope.launch(Dispatchers.Main.immediate) {
         val failure = runCatching { Library.setMembership(group, id, adding) }.exceptionOrNull()
         if (failure is kotlinx.coroutines.CancellationException) return@launch
         if (failure != null || !quiet) toast(when {
             failure != null -> getString(if (adding) R.string.list_add_failed else R.string.list_remove_failed, list, errorText(failure))
-            // By what the list holds now: lists not yet known at the press may have had the title in them.
+            // By what the list holds, not what its toggle shows: a later press may already want the other.
             Library.has(group, id) -> getString(R.string.list_added, list)
             else -> getString(R.string.list_removed, list)
         })

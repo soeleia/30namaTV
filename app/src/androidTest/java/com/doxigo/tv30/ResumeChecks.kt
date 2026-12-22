@@ -28,7 +28,8 @@ import java.io.File
  * pill, the poster beside the title's names and facts. Left at seven minutes while the server's point
  * stays at 0 (as 30nama keeps some), opened again it picks up where this TV left it; OK with the
  * controls hidden only brings them up, and the pill, with the remote on it, takes it back to the
- * start. Last, the controls in English.
+ * start. Then the controls in English. Last, a player opened on one episode and gone on to the next
+ * is made again by the system: it plays on from where that one stood, not the picked one from 0.
  */
 object ResumeChecks {
     private const val HLS = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
@@ -62,10 +63,7 @@ object ResumeChecks {
 
         class Opened(val activity: PlayerActivity, val fragment: PlayerFragment, val exo: ExoPlayer, val skip: Button)
 
-        fun open(): Opened {
-            val activity = startActivitySync(
-                PlayerActivity.intent(targetContext, postId, false, title = title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            ) as PlayerActivity
+        fun loaded(activity: PlayerActivity): Opened {
             player = activity
             lateinit var opened: Opened
             await("Player did not load", 15_000) {
@@ -79,6 +77,12 @@ object ResumeChecks {
             await("Playback did not start", 30_000) { opened.exo.isPlaying }
             return opened
         }
+
+        fun open(fileId: String? = null) = loaded(startActivitySync(
+            PlayerActivity.intent(targetContext, postId, false, fileId, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as PlayerActivity)
+
+        fun playing(opened: Opened) = (field(opened.fragment, "file") as JSONObject).str("info", "file_id")
 
         fun Opened.offersStart() = skip.isShown && skip.text.toString() == activity.getString(R.string.player_start_over)
 
@@ -172,7 +176,24 @@ object ResumeChecks {
                 check(focused != null && generateSequence(focused) { it.parent as? View }.any { it === panels }) { "Right did not cross into the panels' buttons: $focused" }
             }
             opened.close()
-            result.putString("stream", "PASS: starts at the saved point offering the start, poster shown; again where this TV left it past a lagging server; OK with the controls hidden only shows them, the pill under the remote restarts\n")
+
+            // ---- Made again by the system (a process taken in the background is restored the same way),
+            // ---- opened on episode 9 and gone on to 10: 10 where it stood, not 9, nor 10 at the server's 300 s. ----
+            opened = open("$id-9")
+            runOnMainSync {
+                check(playing(opened) == "$id-9" && opened.exo.currentPosition < 60_000) { "The picked episode opened as ${playing(opened)} at ${opened.exo.currentPosition} ms" }
+                opened.fragment.javaClass.getDeclaredMethod("autoplayNext").apply { isAccessible = true }.invoke(opened.fragment)
+                opened.exo.seekTo(120_000)
+            }
+            await("The next episode did not play on from 120 s", 30_000) { playing(opened) == id && opened.exo.isPlaying && opened.exo.currentPosition >= 121_000 }
+            val again = addMonitor(PlayerActivity::class.java.name, null, false)
+            runOnMainSync { opened.activity.recreate() }
+            opened = loaded(checkNotNull(waitForMonitorWithTimeout(again, 15_000)) { "The player was not made again" } as PlayerActivity)
+            runOnMainSync {
+                check(playing(opened) == id && opened.exo.currentPosition in 121_000..130_000) { "Made again on ${playing(opened)} at ${opened.exo.currentPosition} ms, not $id where it stood (121 s on)" }
+            }
+            opened.close()
+            result.putString("stream", "PASS: starts at the saved point offering the start, poster shown; again where this TV left it past a lagging server; OK with the controls hidden only shows them, the pill under the remote restarts; made again by the system it plays on the episode it had reached\n")
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
             resultCode = Activity.RESULT_CANCELED

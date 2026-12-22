@@ -122,6 +122,82 @@ class TranslatorTest {
         }
     }
 
+    /** Each provider, its word for an answer it finished, and its word for one that ran out of room. */
+    private val endings = listOf(
+        Triple(Translator.CLAUDE, "end_turn", "max_tokens"),
+        Triple(Translator.GEMINI, "STOP", "MAX_TOKENS"),
+        Triple(Translator.OPENAI, "completed", "incomplete"),
+    )
+
+    /** [provider]'s answer for cues 1 to [count], whatever was asked, with [ending] as how it says it stopped. */
+    private fun answer(provider: Translator.Provider, count: Int, ending: String): String {
+        val text = org.json.JSONObject.quote((1..count).joinToString("\n") { "#$it\nسلام" })
+        return when (provider) {
+            Translator.CLAUDE -> """{"stop_reason":"$ending","content":[{"type":"text","text":$text}]}"""
+            Translator.GEMINI -> """{"candidates":[{"finishReason":"$ending","content":{"parts":[{"text":$text}]}}]}"""
+            else -> """{"status":"$ending","output":[{"type":"message","content":[{"type":"output_text","text":$text}]}]}"""
+        }
+    }
+
+    /** Runs [body] with every request answered by [reply]; returns how many there were. */
+    private fun requests(reply: String, body: () -> Unit): Int {
+        val original = Translator.client
+        var calls = 0
+        Translator.client = OkHttpClient.Builder().addInterceptor { chain ->
+            calls++
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(reply.toResponseBody()).build()
+        }.build()
+        try { body() } finally { Translator.client = original }
+        return calls
+    }
+
+    @Test
+    fun aCueLeftOutTwiceKeepsItsEnglish() {
+        val lines = listOf(Translator.Line(0, 1000, "hello"), Translator.Line(1000, 2000, "goodbye, then?"))
+        val expected = listOf("سلام", "goodbye, then?") // as it came: Persian punctuation is for Persian
+        for ((provider, finished) in endings) {
+            val model = Translator.MODELS.first { it.provider === provider }
+            val work = temp.newFolder()
+            val calls = requests(answer(provider, 1, finished)) {
+                runBlocking {
+                    assertEquals(expected, Translator.translate(model, lines, about, "fixture", work))
+                    // The part was paid for and is kept: it is not sent a third time.
+                    assertEquals(expected, Translator.translate(model, lines, about, "fixture", work))
+                }
+            }
+            assertEquals(provider.id, 2, calls)
+            requests(answer(provider, 1, finished)) {
+                val saved = runBlocking { Translator.subtitle(temp.newFolder(), temp.newFolder(), model, lines, about, "fixture") }
+                assertEquals(Translator.srt(lines, expected), saved.readText())
+            }
+        }
+    }
+
+    @Test
+    fun anAnswerCutShortOrFullOfHolesIsNeverSaved() {
+        val lines = (1..100).map { Translator.Line(it * 1000L, it * 1000L + 900, "line $it") }
+        for ((provider, finished, cutShort) in endings) {
+            val model = Translator.MODELS.first { it.provider === provider }
+            // Five cues of a hundred may be missing, but not six, and not one from an answer cut short.
+            requests(answer(provider, 95, finished)) {
+                val texts = runBlocking { Translator.translate(model, lines, about, "fixture") }
+                assertEquals(List(95) { "سلام" } + lines.drop(95).map { it.text }, texts)
+            }
+            for (reply in listOf(answer(provider, 94, finished), answer(provider, 99, cutShort))) {
+                val cache = temp.newFolder()
+                val work = temp.newFolder()
+                val calls = requests(reply) {
+                    val refused = org.junit.Assert.assertThrows(Translator.Refused::class.java) {
+                        runBlocking { Translator.subtitle(cache, work, model, lines, about, "fixture") }
+                    }
+                    assertEquals(Translator.Why.DOWN, refused.why)
+                }
+                assertEquals(provider.id, 2, calls)
+                assertFalse(provider.id, (cache.walk() + work.walk()).any { it.isFile })
+            }
+        }
+    }
+
     @Test
     fun reply() {
         val reply = """

@@ -214,7 +214,7 @@ class HomeFragment : BrowseSupportFragment() {
     /** The row [fadePast] last faded the others for, and the grid whose children follow it. */
     private var focusedRow = -1
     private var grid: VerticalGridView? = null
-    /** When home last fetched everything, and the wait for the next time (see [keepFresh]). */
+    /** When home last fetched everything, set back if home itself failed ([fetched]), and the wait for the next time (see [keepFresh]). */
     private var loadedAt = 0L
     private var freshness: Job? = null
     /** Library.changes as the My List row was fetched: it is fetched again only after a toggle. */
@@ -524,10 +524,11 @@ class HomeFragment : BrowseSupportFragment() {
     /**
      * The hero, every row, the lists and the user (their days left) fetched again and swapped in
      * place: rows keep their slots and the cards still in them (see [setRow]), so focus and each
-     * row's place hold. Whatever fails keeps what it had, quietly.
+     * row's place hold. Whatever fails keeps what it had, quietly; home itself is asked for again
+     * soon ([fetched]).
      */
     private fun refresh() {
-        loadedAt = SystemClock.elapsedRealtime()
+        loadedAt = SystemClock.elapsedRealtime() // under way counts as fresh: no second one starts over it
         val context = context ?: return
         lifecycleScope.launch {
             trendingKey = Tmdb.key
@@ -539,12 +540,23 @@ class HomeFragment : BrowseSupportFragment() {
                     launch { if (loadContinueWatching()) lookForEpisodes() }
                     launch { loadWatchlist() }
                 }
-                launch { runCatching { fetchHome() }.onSuccess { keep(HomeCache.HOME, it); showHome(it) } }
+                launch { runCatching { fetchHome() }.onSuccess { keep(HomeCache.HOME, it); showHome(it) }.onFailure { fetched(it) } }
                 launch { loadMenu() }
             }
             showLists()
             showTrending(trending.await())
         }
+    }
+
+    /**
+     * Home's own fetch is over, with a home on screen. One that failed ([error]) left the old rows
+     * there, so the next is due after [RETRY], not [STALE]; [keepFresh] had already set out on the
+     * long wait, so it starts over. A cancelled one is no failure: its screen or its account is gone.
+     */
+    private fun fetched(error: Throwable?) {
+        val early = if (error == null || error is CancellationException) 0L else STALE - RETRY
+        loadedAt = SystemClock.elapsedRealtime() - early
+        keepFresh()
     }
 
     /**
@@ -581,15 +593,14 @@ class HomeFragment : BrowseSupportFragment() {
                 launch { if (loadContinueWatching()) lookForEpisodes() }
                 launch { loadWatchlist() }
             }
-            home.await().onSuccess { keep(HomeCache.HOME, it); showHome(it) }.onFailure {
+            val answer = home.await().onSuccess { keep(HomeCache.HOME, it); showHome(it) }.onFailure {
                 // Nothing from the last run is up to fall back on: the rows' place says why.
                 if (arrival == null) return@launch showNote(requireContext().errorText(it))
                 context?.toast(it)
             }
             showLists()
             if (arrival == null) arrive()
-            loadedAt = SystemClock.elapsedRealtime()
-            keepFresh()
+            fetched(answer.exceptionOrNull())
             // Trending's catalogue searches share the API dispatcher; start them after home.
             loadTrending()
         }
@@ -991,7 +1002,7 @@ class HomeFragment : BrowseSupportFragment() {
         private const val STALE = 30 * 60_000L
         /** How long the remote rests on a card before its neighbours' covers are fetched: Billboard's own wait for its art. */
         private const val REST = 350L
-        /** How often home from the last run asks for a server again while none answers: Api's own wait between host searches. */
+        /** How often home from the last run asks for a server again while none answers, and how soon a failed fetch is tried again: Api's own wait between host searches. */
         private const val RETRY = 30_000L
         /** Said once, in the "home" preferences: OK held on a Continue Watching poster takes it off the row ([hint]). */
         private const val HELD_OK = "held_ok_said"

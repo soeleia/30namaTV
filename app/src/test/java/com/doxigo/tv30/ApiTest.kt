@@ -2,6 +2,7 @@ package com.doxigo.tv30
 
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -334,6 +335,45 @@ class ApiTest {
         launch { gate.pass(background = true) { ran += "last" } }
         advanceUntilIdle()
         assertEquals(listOf("queued", "last"), ran)
+    }
+
+    @Test
+    fun callsThatFailTogetherShareOneSearchForAHost() = runTest {
+        for (found in listOf(true, false)) {
+            val discovery = Discovery(now = { testScheduler.currentTime })
+            var searches = 0
+            suspend fun ask(force: Boolean = false) = discovery.find(force, moved = { false }) { searches++; delay(1_000); found }
+            // The page's own Retry among them: a search that ended while it waited is as good as its own.
+            val together = List(3) { async { ask() } } + async { ask(force = true) }
+            assertEquals(List(4) { found }, together.awaitAll())
+            assertEquals(found, ask()) // one that failed just after them
+            assertEquals(1, searches)
+            assertEquals(found, ask(force = true)) // a Retry pressed since searches again
+            assertEquals(2, searches)
+            delay(29_999)
+            ask()
+            assertEquals(2, searches)
+            delay(1)
+            ask()
+            assertEquals(3, searches)
+        }
+    }
+
+    @Test
+    fun aSearchLeftHalfWayHoldsNobodyBack() = runTest {
+        val discovery = Discovery(now = { testScheduler.currentTime })
+        var searches = 0
+        var host = "failed"
+        suspend fun ask() = discovery.find(force = false, moved = { host != "failed" }) { searches++; delay(1_000); host = "other"; true }
+        val left = launch { ask() }
+        val waiting = async { ask() }
+        advanceTimeBy(500)
+        left.cancel() // its page was left
+        assertTrue(waiting.await())
+        assertEquals(2, searches)
+        delay(60_000)
+        assertTrue(ask()) // failed on the old host long ago: only follows
+        assertEquals(2, searches)
     }
 
     @Test

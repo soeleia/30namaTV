@@ -9,6 +9,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.view.View
 import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.ListRow
@@ -29,6 +31,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.KeyGenerator
 
 /** Run with adb shell am instrument -w com.doxigo.tv30.test/com.doxigo.tv30.PerformanceChecks. */
 class PerformanceChecks : Instrumentation() {
@@ -102,7 +106,8 @@ class PerformanceChecks : Instrumentation() {
                 homeDoesNotWaitForExtras(signedIn = false)
                 homeDoesNotWaitForExtras(signedIn = true)
             }
-            result.putString("stream", "PASS: pager reset/cancel, list removal while paging, guest and signed-in startup with blocked extras, late row order\n")
+            brokenKeyIsReplaced()
+            result.putString("stream", "PASS: pager reset/cancel, list removal while paging, guest and signed-in startup with blocked extras, late row order, broken storage key replaced\n")
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
@@ -289,6 +294,47 @@ class PerformanceChecks : Instrumentation() {
                 targetContext.filesDir.resolve("home").deleteRecursively()
             }
             client.dispatcher.cancelAll()
+        }
+    }
+
+    /**
+     * A Keystore key that stops working must not refuse every sign-in from then on. The whole app
+     * seals with this one, so what it holds for real (the session, the viewer's service keys) is read
+     * first and sealed again after, or the suites that follow would find the emulator signed out.
+     */
+    private fun brokenKeyIsReplaced() {
+        val alias = "tv30.credentials.v1"
+        val kept = listOf("api", "player").flatMap { file ->
+            val prefs = targetContext.getSharedPreferences(file, Context.MODE_PRIVATE)
+            val store = SecretStore(prefs)
+            prefs.all.keys.filter { it.startsWith("sealed.") }.map { it.removePrefix("sealed.") }
+                .mapNotNull { name -> store.read(name)?.let { Triple(store, name, it) } }
+        }
+        val prefs = targetContext.getSharedPreferences("secret-store-test", Context.MODE_PRIVATE)
+        prefs.edit().clear().putString("old", "old-value").apply()
+        try {
+            // Takes the alias with a key that can neither encrypt nor do GCM.
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_CBC)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_PKCS7)
+                    .build())
+                generateKey()
+            }
+            val store = SecretStore(prefs)
+            store.migrate("old")
+            // Also the proof that the key is broken: a working one would have sealed it.
+            check(prefs.getString("old", null) == "old-value" && !prefs.contains("sealed.old")) { "The move at app start replaced the key, or the key still works" }
+            check(store.save("new", "new-value")) { "A broken key refused a save" }
+            check(SecretStore(prefs).read("new") == "new-value") { "A value saved with the new key did not read back" }
+            store.migrate("old")
+            check(!prefs.contains("old") && SecretStore(prefs).read("old") == "old-value") { "The old value was not moved once the key worked" }
+        } finally {
+            prefs.edit().clear().apply()
+            // Gone whether or not the save above replaced it, so that a failed check leaves a working key too.
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+            val restored = kept.map { (store, name, value) -> store.save(name, value) }
+            check(restored.all { it }) { "The saved session and keys were not sealed again" }
         }
     }
 }

@@ -38,22 +38,26 @@ import java.util.concurrent.atomic.AtomicInteger
  * The film goes in parts of [PART] cues, [PARALLEL] at a time, each with the lines around it for the
  * scene and the title and plot for who is speaking. Each part answers cue by cue ("#n", then its
  * Persian), the one format all three read and write alike; a cue the answer leaves out is asked
- * again once, then keeps its English rather than leave a hole in the film.
+ * again once, then keeps its English rather than leave a hole in the film. Only a few may, and only
+ * when the provider says the answer was finished: a part cut short is refused, never saved as done.
  *
  * The shapes, as checked in October 2026:
  * - Gemini: `POST generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` with the
  *   key in x-goog-api-key, {systemInstruction, contents, generationConfig {thinkingConfig
  *   {thinkingLevel}, maxOutputTokens}, safetySettings}; the text is candidates[0].content.parts[]
- *   (thought parts aside). A blocked prompt has promptFeedback.blockReason and no candidates. A bad
- *   key answers 400 API_KEY_INVALID; from Iran, 400 "User location is not supported".
+ *   (thought parts aside), finished when candidates[0].finishReason is "STOP". A blocked prompt has
+ *   promptFeedback.blockReason and no candidates. A bad key answers 400 API_KEY_INVALID; from Iran,
+ *   400 "User location is not supported".
  * - Claude: `POST api.anthropic.com/v1/messages` with x-api-key and anthropic-version 2023-06-01,
- *   {model, max_tokens, system, messages, output_config {effort}}; text blocks in content[]. The 5.5
+ *   {model, max_tokens, system, messages, output_config {effort}}; text blocks in content[], finished
+ *   when stop_reason is "end_turn" or "stop_sequence" ("max_tokens" is an answer cut short). The 5.5
  *   models always think: effort is the only control. `fallbacks: "default"` (beta
  *   server-side-fallback-2026-07-01) re-runs a request Opus or Sonnet's safety classifiers decline on
  *   the model Anthropic picks, rather than stop with stop_reason "refusal".
  * - OpenAI: `POST api.openai.com/v1/responses` with a Bearer key, {model, instructions, input,
- *   reasoning {effort}, max_output_tokens}; text in output[] messages' output_text parts, a refusal
- *   as a "refusal" part. 429 insufficient_quota is billing, not a rate.
+ *   reasoning {effort}, max_output_tokens}; text in output[] messages' output_text parts, finished
+ *   when status is "completed", a refusal as a "refusal" part. 429 insufficient_quota is billing,
+ *   not a rate.
  * All three: 401 a bad key, 429 too fast (Retry-After, or Gemini's retryDelay), 5xx and Anthropic's
  * 529 busy, and `GET …/models` the free call that tries a key.
  */
@@ -124,6 +128,9 @@ object Translator {
 
     /** Too fast or too busy: worth a wait ([after] ms, when the provider says), else [why] in the end. */
     private class Busy(val after: Long?, val why: Why) : IOException("busy")
+
+    /** What a provider wrote, and whether it says it [finished]: anything but its own word for that, or no word, is no. */
+    private class Answer(val text: String, val finished: Boolean)
 
     /** Long: a part takes the model up to a minute or two to write. TranslateChecks answers in the providers' place. */
     internal var client = OkHttpClient.Builder().followRedirects(false).retryOnConnectionFailure(false).connectTimeout(10, TimeUnit.SECONDS).readTimeout(150, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
@@ -222,13 +229,20 @@ object Translator {
     private suspend fun part(model: Model, key: String, lines: List<Line>, part: List<Int>, about: About, to: String): List<String> {
         val system = if (to == "fa") SYSTEM else system(to)
         val got = HashMap<Int, String>()
+        var finished = false
         repeat(2) {
             val wanted = part.filter { it !in got }
-            if (wanted.isNotEmpty()) got += parse(ask(model, key, system, prompt(lines, wanted, about)), wanted.mapTo(HashSet()) { it + 1 }).mapKeys { it.key - 1 }
+            if (wanted.isNotEmpty()) {
+                val answer = ask(model, key, system, prompt(lines, wanted, about))
+                finished = answer.finished
+                got += parse(answer.text, wanted.mapTo(HashSet()) { it + 1 }).mapKeys { it.key - 1 }
+            }
         }
-        // A truncated response must not checkpoint an unfinished batch as paid and complete.
-        if (got.size != part.size) throw Refused(model.provider.id, Why.DOWN)
-        return part.map { i -> got.getValue(i).let { if (to == "fa") polish(it) else it } }
+        // A truncated response must not checkpoint an unfinished batch as paid and complete, nor must
+        // one that says it finished and left out more than the odd cue.
+        val missing = part.size - got.size
+        if (missing > 0 && (!finished || missing > maxOf(1, part.size / 20))) throw Refused(model.provider.id, Why.DOWN)
+        return part.map { i -> got[i]?.let { if (to == "fa") polish(it) else it } ?: lines[i].text }
     }
 
     /** The cues [wanted] (indexes into [lines]) as "#n" blocks, between the lines around them and after what plays. */
@@ -292,7 +306,7 @@ object Translator {
     private fun time(ms: Long) = String.format(Locale.US, "%02d:%02d:%02d,%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 
     /** One part's answer, waiting out a provider that is too busy or too fast for us (three times, up to a minute). */
-    private suspend fun ask(model: Model, key: String, system: String, prompt: String): String {
+    private suspend fun ask(model: Model, key: String, system: String, prompt: String): Answer {
         var wait = 5_000L
         repeat(3) {
             try {
@@ -309,13 +323,13 @@ object Translator {
         }
     }
 
-    private suspend fun call(model: Model, key: String, system: String, prompt: String): String = when (model.provider) {
+    private suspend fun call(model: Model, key: String, system: String, prompt: String): Answer = when (model.provider) {
         GEMINI -> gemini(model, key, system, prompt)
         CLAUDE -> claude(model, key, system, prompt)
         else -> openAi(model, key, system, prompt)
     }
 
-    private suspend fun gemini(model: Model, key: String, system: String, prompt: String): String {
+    private suspend fun gemini(model: Model, key: String, system: String, prompt: String): Answer {
         fun text(value: String) = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", value)))
         val body = JSONObject()
             .put("systemInstruction", text(system))
@@ -330,10 +344,10 @@ object Translator {
         val candidate = reply.optJSONArray("candidates")?.optJSONObject(0) ?: throw Refused(model.provider.id, Why.DOWN)
         val text = candidate.optJSONObject("content")?.optJSONArray("parts").objects().filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
         if (text.isBlank() && candidate.str("finishReason") in setOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION")) throw Refused(model.provider.id, Why.BLOCKED)
-        return text
+        return Answer(text, candidate.str("finishReason") == "STOP")
     }
 
-    private suspend fun claude(model: Model, key: String, system: String, prompt: String): String {
+    private suspend fun claude(model: Model, key: String, system: String, prompt: String): Answer {
         val body = JSONObject()
             .put("model", model.id)
             .put("max_tokens", MAX_OUT)
@@ -344,10 +358,11 @@ object Translator {
         val reply = post(model.provider, "https://api.anthropic.com/v1/messages", body,
             "x-api-key" to key, "anthropic-version" to "2023-06-01", "anthropic-beta" to "server-side-fallback-2026-07-01")
         if (reply.str("stop_reason") == "refusal") throw Refused(model.provider.id, Why.BLOCKED)
-        return reply.optJSONArray("content").objects().filter { it.str("type") == "text" }.joinToString("") { it.optString("text") }
+        val text = reply.optJSONArray("content").objects().filter { it.str("type") == "text" }.joinToString("") { it.optString("text") }
+        return Answer(text, reply.str("stop_reason") in setOf("end_turn", "stop_sequence"))
     }
 
-    private suspend fun openAi(model: Model, key: String, system: String, prompt: String): String {
+    private suspend fun openAi(model: Model, key: String, system: String, prompt: String): Answer {
         val body = JSONObject()
             .put("model", model.id)
             .put("instructions", system)
@@ -358,7 +373,7 @@ object Translator {
         val parts = reply.optJSONArray("output").objects().filter { it.str("type") == "message" }.flatMap { it.optJSONArray("content").objects() }
         val text = parts.filter { it.str("type") == "output_text" }.joinToString("") { it.optString("text") }
         if (text.isBlank() && parts.any { it.str("type") == "refusal" }) throw Refused(model.provider.id, Why.BLOCKED)
-        return text
+        return Answer(text, reply.str("status") == "completed")
     }
 
     /** The answer, or why not: [Refused] for what waiting won't change, [Busy] for what it may. */

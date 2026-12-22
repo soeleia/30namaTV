@@ -352,14 +352,14 @@ class DetailsActivity : TvActivity() {
                     override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfoCompat) {
                         super.onInitializeAccessibilityNodeInfo(host, info)
                         info.isCheckable = Library.ready
-                        info.isChecked = Library.has(group, title.titleId)
+                        info.isChecked = Library.shows(group, title.titleId)
                     }
                 })
             }
             toggle.setOnClickListener {
-                // Library flips its state before suspending, so the button updates at once.
+                // Library shows what the press wants before it suspends, so the button updates at once.
                 toggleList(group, title.titleId) {
-                    if (!isDestroyed) updateActions() // a flip the server did not take is undone, one that waited for the lists is made
+                    if (!isDestroyed) updateActions() // a flip the server did not take is undone
                 }
                 updateActions()
             }
@@ -415,7 +415,7 @@ class DetailsActivity : TvActivity() {
                 if (open) resources.getDimensionPixelSize(R.dimen.button_pad) else round, toggle.paddingBottom,
             )
             val (off, on) = icons.getValue(group)
-            toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(if (Library.has(group, title.titleId)) on else off, 0, 0, 0)
+            toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(if (Library.shows(group, title.titleId)) on else off, 0, 0, 0)
         }
     }
 
