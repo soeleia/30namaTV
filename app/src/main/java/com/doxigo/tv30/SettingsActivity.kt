@@ -332,6 +332,8 @@ class SettingsActivity : TvActivity() {
             val click = option.onClick ?: return@setOnClickListener
             click()
             bind(row, changed = true)
+            // One row's value may move another's: the main subtitle's, the second's.
+            rows.forEach { if (it !== row) bind(it) }
             if (showRows()) fit(animate = false)
             describe(option)
         }
@@ -539,16 +541,13 @@ class SettingsActivity : TvActivity() {
         val gaps = resources.getStringArray(R.array.subtitle_gaps)
         return listOf(
             Group(0, listOf(
-                // "both" is Persian with English as the second; either one alone, or none, drops the second.
-                cycle(R.string.settings_subtitle_language, text(R.string.settings_subtitle_language_help), listOf("off", "fa", "en", BOTH),
-                    { if (Settings.bothSubtitles) BOTH else Settings.subtitle },
-                    { Settings.subtitle = if (it == BOTH) "fa" else it; Settings.subtitleSecond = if (it == BOTH) "en" else null }) {
-                    when (it) {
-                        "off" -> getString(R.string.subtitle_off)
-                        BOTH -> getString(R.string.settings_subtitle_both)
-                        else -> Locale.forLanguageTag(it).getDisplayLanguage(Locale.getDefault()).ifEmpty { it }
-                    }
+                cycle(R.string.settings_subtitle_language, text(R.string.settings_subtitle_language_help), listOf("off") + Subtitles.MAIN, { Settings.subtitle }, { Settings.subtitle = it }) {
+                    if (it == "off") getString(R.string.subtitle_off) else languageName(it)
                 },
+                // A list to pick from, not steps: ten languages are too many to press through.
+                Option(R.string.subtitle_second, text(R.string.settings_subtitle_second_help),
+                    value = { Settings.subtitleSecond?.let(::languageName) ?: getString(R.string.settings_off) },
+                    trail = R.drawable.player_chevron, shown = { Settings.subtitle != "off" }) { chooseSecond() },
             )),
             Group(R.string.settings_group_look, listOf(
                 cycle(R.string.subtitle_size, text(R.string.settings_subtitle_size_help), sizes.indices.toList(), { Settings.subtitleSize }, { Settings.subtitleSize = it }) { sizes[it] },
@@ -559,6 +558,17 @@ class SettingsActivity : TvActivity() {
                     shown = { Settings.bothSubtitles }) { gaps[it] },
             )),
         )
+    }
+
+    private fun languageName(code: String) = Locale.forLanguageTag(code).getDisplayLanguage(Locale.getDefault()).ifEmpty { code }
+
+    private fun chooseSecond() {
+        val codes = listOf(null) + Subtitles.CODES.filter { it != Settings.subtitle }
+        choose(getString(R.string.subtitle_second), codes.map { it?.let(::languageName) ?: getString(R.string.settings_off) }, codes.indexOf(Settings.subtitleSecond).coerceAtLeast(0)) {
+            Settings.subtitleSecond = codes[it]
+            if (showRows()) fit(animate = false)
+            refresh()
+        }
     }
 
     /**
@@ -574,13 +584,12 @@ class SettingsActivity : TvActivity() {
         val was = params.bottomMargin + sample.paint.fontMetricsInt.descent // the baseline as it sits
         val em = height * Settings.subtitleHeightShare
         val box = Settings.subtitleBoxColor
-        val english = Settings.subtitle == "en"
-        sample.text = if (!Settings.bothSubtitles) getString(if (english) R.string.settings_sample_en else R.string.settings_sample_fa) else {
-            // Stacked, ordered and spaced as the player does it.
-            val persian = getString(R.string.settings_sample_fa)
-            spaced(stackSubtitles(persian, "fa", getString(R.string.settings_sample_en), "en"), persian.count { it == '\n' } + 1, Settings.subtitleGapShare)
-        }
-        sample.textDirection = if (english) View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_RTL
+        val main = if (Settings.subtitle == "en") "en" else "fa"
+        // Two stand as the player stacks them, each in its own language.
+        sample.text = Settings.subtitleSecond?.takeIf { Settings.bothSubtitles }
+            ?.let { stackSubtitles(getString(SAMPLES.getValue(main)), main, getString(SAMPLES.getValue(it)), it, Settings.subtitleGapShare) }
+            ?: getString(SAMPLES.getValue(main))
+        sample.textDirection = if (main == "en") View.TEXT_DIRECTION_LTR else View.TEXT_DIRECTION_RTL
         sample.setTextSize(TypedValue.COMPLEX_UNIT_PX, em)
         sample.setTextColor(Settings.subtitleTextColor)
         sample.background = if (Color.alpha(box) == 0) null else GradientDrawable().apply {
@@ -593,12 +602,10 @@ class SettingsActivity : TvActivity() {
         val baseline = (height * Settings.subtitleBaselineShare).toInt()
         params.bottomMargin = baseline - sample.paint.fontMetricsInt.descent
         sample.requestLayout()
-        // Two subtitles stand tall enough to cover rows: the panel ends above them and scrolls instead.
-        keepClear(if (!Settings.bothSubtitles) 0 else {
-            val unbounded = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-            sample.measure(View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.AT_MOST), unbounded)
-            params.bottomMargin + sample.measuredHeight
-        })
+        // Two subtitles, or a large one, stand tall enough to cover rows: the panel ends above them and scrolls instead.
+        val unbounded = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        sample.measure(View.MeasureSpec.makeMeasureSpec(page.width, View.MeasureSpec.AT_MOST), unbounded)
+        keepClear(params.bottomMargin + sample.measuredHeight)
         // Only the baseline's own move: a size change keeps it put, so the line doesn't bob.
         if (baseline == was || sample.visibility != View.VISIBLE || Motion.fast) return
         sample.translationY = Motion.travel(baseline - was + sample.translationY) // from where it shows, mid-glide too
@@ -1028,8 +1035,13 @@ class SettingsActivity : TvActivity() {
         private const val UPDATE_ROW = 6
         private const val ACCOUNT = 4
         private const val SEAM = "seam"
-        /** The language row's value for Persian and English together. */
-        private const val BOTH = "both"
+        /** The preview's line in each language a subtitle can be in (Subtitles.CODES). */
+        private val SAMPLES = mapOf(
+            "fa" to R.string.settings_sample_fa, "en" to R.string.settings_sample_en, "es" to R.string.settings_sample_es,
+            "fr" to R.string.settings_sample_fr, "de" to R.string.settings_sample_de, "it" to R.string.settings_sample_it,
+            "tr" to R.string.settings_sample_tr, "ar" to R.string.settings_sample_ar, "ko" to R.string.settings_sample_ko,
+            "ja" to R.string.settings_sample_ja,
+        )
         /**
          * A row's lift: 2.7% of a 296dp row is 4dp a side, so its white card stops 8dp inside the
          * panel's edge (12dp padding), where its 12dp corner runs parallel to the panel's 20dp.

@@ -109,30 +109,55 @@ internal class CueTimeline(groups: List<CuesWithTiming>) {
     }
 }
 
-private val RTL_LANGUAGES = setOf("fa")
-
-/** [text] with an empty line [gap] of a text line tall after its first [lines] lines. */
-internal fun spaced(text: String, lines: Int, gap: Float): CharSequence {
-    var cut = -1
-    repeat(lines) { cut = text.indexOf('\n', cut + 1).takeIf { it >= 0 } ?: return text }
-    if (gap <= 0f || cut < 0) return text
-    return SpannableStringBuilder(text).apply {
-        insert(cut + 1, " \n")
-        setSpan(RelativeSizeSpan(gap), cut + 1, cut + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+/**
+ * [lower], a second subtitle's cues, each lasting as long as the lines of [upper] it translates.
+ * Two files time one line a few hundred ms apart, so the lower would come and go under an upper one
+ * still being read, which moved up and down for it: 81% of Dune: Part Two's Persian lines over an
+ * English file, 1% after this. A cue takes the edges of those it shares at least half its time (or
+ * theirs) with, never cuts itself short and never runs into its neighbours. [shift] is how far
+ * [lower]'s clock runs behind [upper]'s, in us.
+ */
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+internal fun paired(lower: List<CuesWithTiming>, upper: List<CuesWithTiming>, shift: Long = 0): List<CuesWithTiming> {
+    val above = upper.sortedBy { it.startTimeUs }
+    val below = lower.sortedBy { it.startTimeUs }
+    var first = 0
+    var free = Long.MIN_VALUE // where the last cue left off
+    return below.mapIndexed { i, cue ->
+        var start = cue.startTimeUs
+        var end = cue.endTimeUs
+        while (first < above.size && above[first].endTimeUs - shift <= cue.startTimeUs) first++
+        for (j in first until above.size) {
+            val from = above[j].startTimeUs - shift
+            val to = above[j].endTimeUs - shift
+            if (from >= cue.endTimeUs) break
+            val shared = minOf(to, cue.endTimeUs) - maxOf(from, cue.startTimeUs)
+            if (shared <= 0 || 2 * shared < minOf(to - from, cue.endTimeUs - cue.startTimeUs)) continue
+            start = minOf(start, maxOf(from, free))
+            end = maxOf(end, minOf(to, below.getOrNull(i + 1)?.startTimeUs ?: to))
+        }
+        free = end
+        CuesWithTiming(cue.cues, start, end - start)
     }
 }
 
+/** The languages of the second subtitle's list ([Settings.subtitleSecond]) that are written right to left. */
+private val RTL_LANGUAGES = setOf("fa", "ar")
+
 /**
- * Two subtitles as one text: Persian on top, else [first] over [second]; an empty one leaves no line.
- * Each line is isolated in its own language's direction, whatever the view's is.
+ * Two subtitles as one text, so they share the view's box and move as one: [upper] over [lower],
+ * [gap] of a text line between them; an empty one leaves no line, and no gap.
  */
-internal fun stackSubtitles(first: String, firstLanguage: String?, second: String, secondLanguage: String?): String {
-    fun isolated(text: String, language: String?): String {
-        if (text.isBlank()) return ""
-        val open = if (language in RTL_LANGUAGES) '\u2067' else '\u2066'
-        return text.split('\n').joinToString("\n") { "$open$it\u2069" }
-    }
-    val lines = listOf(isolated(first, firstLanguage), isolated(second, secondLanguage))
-    val ordered = if (secondLanguage == "fa" && firstLanguage != "fa") lines.reversed() else lines
-    return ordered.filter { it.isNotEmpty() }.joinToString("\n")
+internal fun stackSubtitles(upper: String, upperLanguage: String?, lower: String, lowerLanguage: String?, gap: Float): CharSequence {
+    val lines = listOf(isolated(upper, upperLanguage), isolated(lower, lowerLanguage)).filter { it.isNotEmpty() }
+    if (lines.size < 2 || gap <= 0f) return lines.joinToString("\n")
+    return SpannableStringBuilder(lines[0]).append("\n \n").append(lines[1])
+        .apply { setSpan(RelativeSizeSpan(gap), lines[0].length + 1, lines[0].length + 3, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+}
+
+/** Each of [text]'s lines held in [language]'s direction, whatever the view's is. */
+private fun isolated(text: String, language: String?): String {
+    if (text.isBlank()) return ""
+    val open = if (language in RTL_LANGUAGES) '\u2067' else '\u2066'
+    return text.split('\n').joinToString("\n") { "$open$it\u2069" }
 }

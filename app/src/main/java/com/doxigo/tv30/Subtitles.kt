@@ -83,6 +83,30 @@ object Subtitles {
     /** No subtitle, nor a season's zip of them, comes near this: anything bigger is not one. */
     private const val LIMIT = 8 shl 20
     private val TYPES = setOf("srt", "ass", "ssa", "vtt")
+
+    /**
+     * A language a subtitle can be found in: its [code] (SubDL's and OpenSubtitles' too, the latter's
+     * regional ones in [regions]), SubSource's names for it, and the code page its old files come in.
+     */
+    private class Language(val code: String, val names: List<String>, val charset: String = "windows-1252", val regions: List<String> = emptyList())
+
+    // As the sites list them, seen live in December 2026 (SubSource's listings, OpenSubtitles' /infos/languages).
+    private val LANGUAGES = listOf(
+        Language("fa", listOf("farsi_persian"), "windows-1256"),
+        Language("en", listOf("english")),
+        Language("es", listOf("spanish", "spanish_latin_america", "spanish_spain"), regions = listOf("ea", "sp")),
+        Language("fr", listOf("french")),
+        Language("de", listOf("german")),
+        Language("it", listOf("italian")),
+        Language("tr", listOf("turkish"), "windows-1254"),
+        Language("ar", listOf("arabic"), "windows-1256"),
+        Language("ko", listOf("korean"), "EUC-KR"),
+        Language("ja", listOf("japanese"), "Shift_JIS"),
+    )
+    /** Every language's code, in the order Settings lists them for the second subtitle. */
+    val CODES = LANGUAGES.map { it.code }
+    /** What Find subtitles looks for: the two 30nama itself has. */
+    val MAIN = listOf("fa", "en")
     private val AGENT = "30namaTV v${BuildConfig.VERSION_NAME}"
 
     val subdlKey get() = Settings.pickKey(Settings.savedKey(SUBDL), BuildConfig.SUBDL_KEY)
@@ -95,10 +119,12 @@ object Subtitles {
      * What plays: a film, or one episode ([season] and [episode] above 0), by IMDb id when 30nama
      * links one, else by name and year. [release] is what is known of the file itself (its quality,
      * its name), to rank what is found by; [pages], 30nama's own links to SubSource (`single`'s
-     * `subtitle`), when the title came with them.
+     * `subtitle`), when the title came with them. [languages] are the ones to look for, by code.
      */
-    class Wanted(val imdb: String?, val name: String, val year: Int?, val season: Int, val episode: Int, val release: String = "", val pages: JSONArray? = null) {
+    class Wanted(val imdb: String?, val name: String, val year: Int?, val season: Int, val episode: Int, val release: String = "", val pages: JSONArray? = null, val languages: List<String> = MAIN) {
         val isEpisode get() = season > 0 && episode > 0
+        internal fun language(matches: (code: String, names: List<String>, regions: List<String>) -> Boolean) =
+            LANGUAGES.firstOrNull { it.code in languages && matches(it.code, it.names, it.regions) }?.code
     }
 
     /** One subtitle on offer: [ref] is what its source downloads it by (SubSource's link, SubDL's path, OpenSubtitles' file id). */
@@ -111,9 +137,10 @@ object Subtitles {
     class Unreadable : IOException("no readable subtitle")
 
     /**
-     * Every source at once: Persian, then English, at most [PER_LANGUAGE] of each, best [ranked]
-     * first, ties in the sources' order (SubSource's, SubDL's, OpenSubtitles'). One source failing
-     * leaves the others' answers; with nothing found, the first failure is what went wrong.
+     * Every source at once: at most [PER_LANGUAGE] of each of [Wanted.languages], in their order,
+     * best [ranked] first, ties in the sources' order (SubSource's, SubDL's, OpenSubtitles'). One
+     * source failing leaves the others' answers; with nothing found, the first failure is what went
+     * wrong.
      */
     suspend fun search(wanted: Wanted): List<Found> = withContext(Dispatchers.Default) { // the listings' JSON and each name's scoring, off the main thread mid-film
         val sources = listOfNotNull<suspend (Wanted) -> List<Found>>(
@@ -126,7 +153,7 @@ object Subtitles {
         val found = answers.flatMap { it.getOrDefault(emptyList()) }
         if (found.isEmpty()) answers.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
         val ranked = ranked(found, wanted)
-        listOf("fa", "en").flatMap { language -> ranked.filter { it.language == language }.take(PER_LANGUAGE) }
+        wanted.languages.flatMap { language -> ranked.filter { it.language == language }.take(PER_LANGUAGE) }
     }
 
     /** Words of a release that say where the copy came from, which decides its timing most. */
@@ -191,8 +218,9 @@ object Subtitles {
         found.mapNotNull { f -> score(f.release, wanted)?.let { f to it } }.sortedByDescending { it.second }.map { it.first }
 
     private suspend fun subSource(wanted: Wanted): List<Found> {
+        val names = LANGUAGES.filter { it.code in wanted.languages }.flatMap { it.names }.joinToString(",")
         suspend fun listing(path: String): JSONObject {
-            val url = "$SUBSOURCE_API/subtitles/$path".toHttpUrl().newBuilder().addEncodedQueryParameter("language", "farsi_persian,english").build()
+            val url = "$SUBSOURCE_API/subtitles/$path".toHttpUrl().newBuilder().addEncodedQueryParameter("language", names).build()
             return json(SUBSOURCE, Request.Builder().url(url).build())
         }
         // A stale 30nama link is SubSource's 404 ({"error":true,"message":"Media not found"}): its own search may still know the title.
@@ -233,7 +261,7 @@ object Subtitles {
 
     /**
      * A listing [answer]'s subtitles, each once under the release it lists that fits [wanted] best
-     * (its rows are one a release), Persian and English; one whose every release names another
+     * (its rows are one a release), in [Wanted.languages]; one whose every release names another
      * episode, as most of a season's do, is left out.
      */
     internal fun subSourceFound(answer: JSONObject, wanted: Wanted) = answer.optJSONArray("subtitles").objects()
@@ -241,11 +269,7 @@ object Subtitles {
             val row = rows.first()
             Found(
                 SUBSOURCE,
-                when (row.str("language")) {
-                    "farsi_persian" -> "fa"
-                    "english" -> "en"
-                    else -> return@mapNotNull null
-                },
+                wanted.language { _, names, _ -> row.str("language") in names } ?: return@mapNotNull null,
                 rows.mapNotNull { it.str("release_info")?.trim() }.mapNotNull { r -> score(r, wanted)?.let { r to it } }.maxByOrNull { it.second }?.first ?: return@mapNotNull null,
                 0, // only its page says
                 row.optInt("hearing_impaired") == 1,
@@ -267,7 +291,7 @@ object Subtitles {
                     addQueryParameter("episode_number", "${wanted.episode}")
                 }
             }
-            .addQueryParameter("languages", "FA,EN")
+            .addQueryParameter("languages", wanted.languages.joinToString(",").uppercase())
             .addQueryParameter("subs_per_page", "30")
             .build()
         // Nothing found is {status: false, error: "can't find…"}: no subtitles, not a failure.
@@ -278,7 +302,7 @@ object Subtitles {
             if (wanted.isEpisode && from > 0 && to >= from && wanted.episode !in from..to) return@mapNotNull null
             Found(
                 SUBDL,
-                subdlLanguage(item) ?: return@mapNotNull null,
+                subdlLanguage(item, wanted) ?: return@mapNotNull null,
                 item.str("release_name") ?: item.str("name") ?: return@mapNotNull null,
                 // Not in Bazarr's reading; some clients see one or the other.
                 item.optInt("download_count", item.optInt("downloads")),
@@ -288,19 +312,16 @@ object Subtitles {
         }
     }
 
-    /** "fa" or "en": the code Bazarr reads from `language` ("FA"), or the name Cloudstream's clients see ("farsi_persian"). */
-    private fun subdlLanguage(item: JSONObject) = listOf("language", "lang").firstNotNullOfOrNull { key ->
-        when (item.str(key)?.lowercase()) {
-            "fa", "farsi", "persian", "farsi_persian" -> "fa"
-            "en", "english" -> "en"
-            else -> null
-        }
+    /** Its code: the one Bazarr reads from `language` ("FA"), or the name Cloudstream's clients see ("farsi_persian"). */
+    private fun subdlLanguage(item: JSONObject, wanted: Wanted) = listOf("language", "lang").firstNotNullOfOrNull { key ->
+        val name = item.str(key)?.lowercase()?.let { if (it == "farsi" || it == "persian") "fa" else it }
+        wanted.language { code, names, _ -> name == code || name in names }
     }
 
     private suspend fun openSubtitles(wanted: Wanted): List<Found> {
         val imdb = wanted.imdb?.removePrefix("tt")?.trimStart('0')
         // Sorted, lower case and without defaults, as the API asks: otherwise it redirects first.
-        val params = sortedMapOf("languages" to "en,fa")
+        val params = sortedMapOf("languages" to LANGUAGES.filter { it.code in wanted.languages }.flatMap { it.regions + it.code }.sorted().joinToString(","))
         if (wanted.isEpisode) {
             params["season_number"] = "${wanted.season}"
             params["episode_number"] = "${wanted.episode}"
@@ -322,7 +343,7 @@ object Subtitles {
             val file = attributes.optJSONArray("files").objects().singleOrNull() ?: return@mapNotNull null
             Found(
                 OPENSUBTITLES,
-                attributes.str("language")?.takeIf { it == "fa" || it == "en" } ?: return@mapNotNull null,
+                wanted.language { code, _, regions -> attributes.str("language").let { it == code || it in regions } } ?: return@mapNotNull null,
                 attributes.str("release") ?: file.str("file_name") ?: return@mapNotNull null,
                 attributes.optInt("download_count"),
                 attributes.optBoolean("hearing_impaired"),
@@ -469,13 +490,16 @@ object Subtitles {
             // read as one, every Persian letter of it came out as two wrong ones.
             else -> runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() }.getOrElse {
                 String(bytes, Charsets.UTF_8).takeIf { utf8 -> utf8.count { it == '\uFFFD' } * 50 <= utf8.count { it > '\u007F' } }
-                    ?: String(bytes, Charset.forName(if (language == "fa") "windows-1256" else "windows-1252"))
+                    ?: String(bytes, Charset.forName(LANGUAGES.firstOrNull { it.code == language }?.charset ?: "windows-1252"))
             }
         }
-        return persianised(text)
+        return if (language == "ar") text else persianised(text)
     }
 
-    /** Letters Persian has and Arabic lacks: a subtitle with any of them is Persian, not Arabic. */
+    /**
+     * Letters Persian has and Arabic lacks: a subtitle with any of them is Persian, unless it is
+     * known to be Arabic, where a foreign name may bring one.
+     */
     private const val PERSIAN = "پچژگ"
     /**
      * Marks that take their side from the line's direction. Not the Arabic ؟: it belongs to the
@@ -530,8 +554,8 @@ object Subtitles {
      * right-to-left line, an English one, is left alone. After persianised() and directed() in the
      * Mac client's Core/Subtitles.swift (github.com/thesaikodelik/30nama-apps, MIT).
      */
-    internal fun cleaned(texts: List<String>): List<String> {
-        val persian = texts.any { text -> text.any { it in PERSIAN } }
+    internal fun cleaned(texts: List<String>, language: String? = null): List<String> {
+        val persian = language != "ar" && texts.any { text -> text.any { it in PERSIAN } }
         val lines = texts.flatMap { it.split('\n') }.filter(::rightToLeft)
         if (lines.isEmpty()) return texts
         var opening = 0
@@ -570,7 +594,7 @@ object Subtitles {
                 override fun parse(data: ByteArray, offset: Int, length: Int, outputOptions: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>) {
                     val timed = ArrayList<CuesWithTiming>()
                     parser.parse(data, offset, length, outputOptions) { timed.add(it) }
-                    val texts = cleaned(timed.flatMap { t -> t.cues.mapNotNull { it.text?.toString() } }).iterator()
+                    val texts = cleaned(timed.flatMap { t -> t.cues.mapNotNull { it.text?.toString() } }, format.language).iterator()
                     for (t in timed) output.accept(CuesWithTiming(t.cues.map { cue ->
                         val text = cue.text?.toString() ?: return@map cue
                         val clean = texts.next()

@@ -140,12 +140,11 @@
 
     <string name="no_internet">Connection to the server was lost.</string>
     <string name="retry">Retry</string>
-    <string name="settings_subtitle_both">Both</string>
-    <string name="settings_subtitle_gap">Gap between subtitles</string>
-    <string name="settings_subtitle_gap_help">The space between the Persian and English subtitles.</string>
+    <string name="settings_subtitle_gap">Subtitle gap</string>
+    <string name="settings_subtitle_gap_help">The space between the two subtitles, when both are on screen.</string>
     <string-array name="subtitle_gaps">
         <item>Tight</item>
-        <item>Narrow</item>
         <item>Small</item>
+        <item>Medium</item>
     </string-array>
 </resources>

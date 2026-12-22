@@ -89,17 +89,24 @@ object Settings {
         get() = prefs.getBoolean("hide_spoilers", false)
         set(v) = prefs.edit().putBoolean("hide_spoilers", v).apply()
 
-    /** "off" or a language code. The player's subtitle menu writes it too, so it is also the last choice. */
+    /**
+     * "off" or a language code. The player's subtitle menu writes it too, so it is also the last
+     * choice. Set to the second's language, it leaves the second the other of 30nama's two: a pair
+     * stays a pair.
+     */
     var subtitle: String
         get() = prefs.getString("subtitle", null) ?: "fa"
-        set(v) = prefs.edit().putString("subtitle", v).apply()
+        set(v) {
+            prefs.edit().putString("subtitle", v).apply()
+            if (v == subtitleSecond) subtitleSecond = Subtitles.MAIN.first { it != v }
+        }
 
-    /** The language shown with [subtitle], or null for one subtitle. The player's Second subtitle writes it too. */
+    /** The language of a second line under [subtitle]'s, for learning one (any of Subtitles.CODES); null, the default, for none. Set on Settings' page only. */
     var subtitleSecond: String?
         get() = prefs.getString("subtitle2", null)
         set(v) = prefs.edit().putString("subtitle2", v).apply()
 
-    val bothSubtitles get() = subtitle != "off" && subtitleSecond.let { it != null && it != subtitle }
+    val bothSubtitles get() = subtitle != "off" && subtitleSecond != null
 
     /** Index into R.array.subtitle_gaps and [subtitleGapShare]; between two subtitles. */
     var subtitleGap: Int

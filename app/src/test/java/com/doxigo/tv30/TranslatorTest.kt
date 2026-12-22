@@ -51,6 +51,34 @@ class TranslatorTest {
         assertEquals(expected, Translator.subtitle(files, work, model, lines, about, "fixture").readText())
     }
 
+    /** The second line's language: asked for by name, kept as it came, and never handed out as the Persian. */
+    @Test
+    fun anotherLanguage() {
+        val model = Translator.MODELS.first { it.provider === Translator.CLAUDE }
+        val lines = listOf(Translator.Line(0, 1000, "Where are you?"))
+        val cache = temp.newFolder()
+        val original = Translator.client
+        val asked = ArrayList<String>()
+        Translator.client = OkHttpClient.Builder().addInterceptor { chain ->
+            val system = org.json.JSONObject(okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()).getString("system")
+            asked += system
+            val text = if ("Spanish" in system) "¿Dónde estás?" else "کجایی?"
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"content":[{"type":"text","text":"#1\n$text"}]}""".toResponseBody()).build()
+        }.build()
+        try {
+            fun made(to: String) = runBlocking { Translator.subtitle(cache, temp.newFolder(), model, lines, about, "fixture", to = to) }
+            val spanish = made("es")
+            assertTrue(spanish.readText().endsWith("\n¿Dónde estás?\n\n"))
+            assertTrue(made("fa").readText().endsWith("\nکجایی؟\n\n")) // polished: its own question mark
+            assertEquals(spanish, made("es"))
+            assertEquals(2, asked.size)
+            assertFalse("Persian" in asked[0])
+        } finally {
+            Translator.client = original
+        }
+    }
+
     @Test
     fun timeoutDoesNotReplayAPaidRequest() {
         val model = Translator.MODELS.first()

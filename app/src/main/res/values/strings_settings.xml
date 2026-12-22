@@ -49,6 +49,7 @@
 
     <string name="settings_subtitle_language">زبان زیرنویس</string>
     <string name="settings_subtitle_language_help">زیرنویسی که پخش با آن شروع می‌شود، اگر فیلم آن را داشته باشد. انتخاب شما در پخش هم همین را عوض می‌کند.</string>
+    <string name="settings_subtitle_second_help">یک خط دیگر زیر زیرنویس اصلی، برای یادگیری زبان. اگر ۳۰نما آن را نداشته باشد، برنامه خودش در سایت‌های زیرنویس دنبالش می‌گردد. اگر پیدا نشود، فقط زیرنویس اصلی می‌آید.</string>
     <string name="settings_subtitle_size_help">از روی مبل بسنجید: نمونهٔ پایین صفحه همان اندازه و جایی است که در پخش می‌بینید.</string>
     <string name="settings_subtitle_color_help">زرد روی صحنه‌های روشن خواناتر است.</string>
     <string name="settings_subtitle_background_help">نیمه‌شفاف متن را خوانا نگه می‌دارد و تصویر کمتری را می‌پوشاند.</string>
@@ -57,6 +58,14 @@
     <!-- The live sample, in the subtitles' own language rather than the interface's. -->
     <string name="settings_sample_fa" translatable="false">زیرنویس این‌طور دیده می‌شود.</string>
     <string name="settings_sample_en" translatable="false">Subtitles look like this.</string>
+    <string name="settings_sample_es" translatable="false">Así se ven los subtítulos.</string>
+    <string name="settings_sample_fr" translatable="false">Voici à quoi ressemblent les sous-titres.</string>
+    <string name="settings_sample_de" translatable="false">So sehen die Untertitel aus.</string>
+    <string name="settings_sample_it" translatable="false">Ecco come appaiono i sottotitoli.</string>
+    <string name="settings_sample_tr" translatable="false">Altyazılar böyle görünür.</string>
+    <string name="settings_sample_ar" translatable="false">هكذا تظهر الترجمة.</string>
+    <string name="settings_sample_ko" translatable="false">자막은 이렇게 보입니다.</string>
+    <string name="settings_sample_ja" translatable="false">字幕はこのように表示されます。</string>
 
     <string name="settings_language_help">زبان منوها و نام‌ها. برنامه با زبان تازه دوباره باز می‌شود.</string>
     <!-- Each language in its own name, as language pickers list them. -->

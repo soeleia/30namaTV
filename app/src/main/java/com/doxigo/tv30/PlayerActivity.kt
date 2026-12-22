@@ -73,8 +73,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -208,12 +209,12 @@ class PlayerFragment : VideoSupportFragment() {
         session = PlayerSession(context, player, ::previousEpisode, ::nextEpisode)
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                if (events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_IS_PLAYING_CHANGED)) {
-                    timingChanged.value++
+                if (retimed && events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_IS_PLAYING_CHANGED)) {
+                    timingChanged.trySend(Unit)
                 }
             }
 
-            // Shifted subtitles are drawn by retime.
+            // Shifted subtitles, and two at once, are drawn by retime.
             override fun onCues(cueGroup: CueGroup) {
                 if (!retimed) showCues(cueGroup.cues)
             }
@@ -226,6 +227,7 @@ class PlayerFragment : VideoSupportFragment() {
                 if (state == Player.STATE_READY) {
                     played = true
                     hideNote() // playing again, however it came back
+                    fillSecond() // only now, so it holds up no film's start
                 }
                 if (state != Player.STATE_ENDED) return
                 if (sleep == SLEEP_END) sleep = 0 // the sleep timer's end: nothing plays on
@@ -291,7 +293,6 @@ class PlayerFragment : VideoSupportFragment() {
         cues = CueView(context)
         root.addView(cues, 2, FrameLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.8f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         applySubtitleStyle()
-        drawCues()
         addSkip(root)
         // Buffering shows in the top start corner, where nothing else ever sits (the subtitles, the
         // controls' title, the panel and the skip pill all keep below or to the end): Leanback's
@@ -578,7 +579,7 @@ class PlayerFragment : VideoSupportFragment() {
         file = next
         // Picked up part-way (a minute in, as Watched counts a start), the pill offers the start for its first seconds.
         startOverMs = positionMs.takeIf { it >= Watched.STARTED * 1000 } ?: 0L
-        if (::panel.isInitialized && panel.shows(findPage)) panel.back()
+        if (::panel.isInitialized && (panel.shows(findPage) || panel.shows(findSecondPage))) panel.back()
         reportedAt = -1
         qualities = variants
         quality = selected
@@ -1257,30 +1258,12 @@ class PlayerFragment : VideoSupportFragment() {
      * styles were off before too.
      * ponytail: explicit `line:`/`position:` settings are ignored; honour top-half ones if a file ever uses them.
      */
-    private fun showCues(list: List<Cue>) {
-        firstCues = list
-        drawCues()
-    }
+    private fun showCues(list: List<Cue>) = showText(joined(list))
 
-    private var firstCues: List<Cue> = emptyList()
-    private var secondCues: List<Cue> = emptyList()
+    private fun joined(list: List<Cue>) = list.joinToString("\n") { it.text ?: "" }
 
-    /** Both subtitles in the one view, so they share its box and move as one; either alone sits in the bottom spot. */
-    private fun drawCues() {
-        // A stream answer already in hand plays before there is a view (onViewCreated draws then).
-        if (!::cues.isInitialized) return
-        fun joined(list: List<Cue>) = list.joinToString("\n") { it.text ?: "" }
-        val first = joined(firstCues)
-        val second = joined(secondCues)
-        // With no second subtitle chosen, the first is drawn as it is, in the view's own direction.
-        val text = if (secondFor == null) first
-        else stackSubtitles(first, shownSubtitle()?.language, second, secondSubtitle()?.language)
-        // The gap goes under the upper subtitle's lines, and only when both have some.
-        val upper = if (secondFor != null && first.isNotBlank() && second.isNotBlank()) {
-            val secondOnTop = secondSubtitle()?.language == "fa" && shownSubtitle()?.language != "fa"
-            (if (secondOnTop) second else first).count { it == '\n' } + 1
-        } else 0
-        cues.text = spaced(text, upper, Settings.subtitleGapShare)
+    private fun showText(text: CharSequence) {
+        cues.text = text
         cues.visibility = if (text.isBlank()) View.INVISIBLE else View.VISIBLE
     }
 
@@ -1406,16 +1389,18 @@ class PlayerFragment : VideoSupportFragment() {
                 languages.map { Choice(languageName(it), it == current) { applySubtitle(it) } } +
                 finds.added.values.map { Choice(it.label.orEmpty(), it.id == current) { pickFound(it.id) } }),
             Group(null, listOfNotNull(
-                Choice(getString(R.string.subtitle_find), null) { findSubtitles() }.takeIf { wanted() != null },
-                Translator.model?.takeIf { canTranslate() }?.let { model ->
-                    Choice(getString(R.string.subtitle_translate), null, translateDetail(model)) {
+                Choice(getString(R.string.subtitle_find), null) { findSubtitles(findPage) }.takeIf { wanted() != null },
+                Translator.model?.takeIf { canTranslate(finds.added) }?.let { model ->
+                    Choice(getString(R.string.subtitle_translate, languageName("fa")), null, translateDetail(model, finds.first)) {
                         panel.push(translatePage)
                     }
                 },
                 Choice(getString(R.string.subtitle_timing), null, timingText(offset())) { panel.push(firstTimingPage) }.takeIf { current != "off" },
-                Choice(getString(R.string.subtitle_second), null, secondSubtitle()?.label ?: getString(R.string.subtitle_second_off)) {
+                // Only for whoever turned it on in Settings: everyone else's menu is as it was.
+                Choice(getString(R.string.subtitle_second), null, secondSubtitle()?.label
+                    ?: getString(if (finds.filling?.isActive == true) R.string.subtitle_searching else R.string.subtitle_second_off)) {
                     panel.push(secondPage)
-                }.takeIf { secondChoices().isNotEmpty() },
+                }.takeIf { secondLanguage != null },
                 Choice(getString(R.string.subtitle_style), null) { panel.push(::appearance) },
             )),
         )
@@ -1549,50 +1534,101 @@ class PlayerFragment : VideoSupportFragment() {
             .build()
     }
 
-    // ---- Second subtitle: another language under or over the first, Persian on top. ----
+    // ---- Second subtitle: another language under the first, for learning it. Settings turns it on and
+    // ---- says which; 30nama has Persian and English, so any other comes from the subtitle sites, by
+    // ---- itself ([fillSecond]) or from this page, or from a language model. Nothing here is saved. ----
 
-    /** What can show beside the first: every subtitle of this file in another language; none while subtitles are turned off. */
+    /** One of 30nama's languages picked here over Settings', or "off", for this viewing. */
+    private var secondPicked: String? = null
+
+    /** Settings' language for the second line; null while it is off, or subtitles are. */
+    private val secondLanguage get() = Settings.subtitleSecond.takeIf { finds.picked != null || Settings.subtitle != "off" }
+
+    /** What can show under the first: every subtitle of this file in another language, 30nama's or found for this line. */
     private fun secondChoices(): List<MediaItem.SubtitleConfiguration> {
-        if (finds.picked == null && prefs.getString("subtitle", "fa") == "off") return emptyList()
+        if (secondLanguage == null) return emptyList()
         val first = shownSubtitle()?.language
-        return (file?.let(::ownSubtitles).orEmpty() + finds.added.values).filter { it.language != first }
+        return (file?.let(::ownSubtitles).orEmpty() + finds.below.values).filter { it.language != first }
     }
 
     /**
-     * The one picked from the sites for this file, else the saved language's; null shows one subtitle.
-     * With no first one (this file has none in the saved language), it shows alone.
+     * The found one picked for this file, else the first in the language wanted; null shows one
+     * subtitle. With no first one (this file has none in the saved language), it shows alone.
      */
     private fun secondSubtitle(): MediaItem.SubtitleConfiguration? {
-        val id = finds.second ?: prefs.getString("subtitle2", null) ?: return null
-        return secondChoices().firstOrNull { it.id == id }
+        val choices = secondChoices().filter { timingKey(it) !in unread }
+        return choices.firstOrNull { it.id == finds.second } ?: choices.firstOrNull { it.language == (secondPicked ?: secondLanguage) }
     }
 
-    /** One of 30nama's languages is saved for later titles; a found one is for this file alone; null turns it off. */
+    /** One of 30nama's holds for this viewing, a found one for this file; null turns the second line off for this viewing. */
     private fun applySecond(subtitle: MediaItem.SubtitleConfiguration?) {
-        val found = subtitle != null && subtitle in finds.added.values
+        subtitle?.let { unread -= timingKey(it) }
+        val found = subtitle != null && subtitle in finds.below.values
         finds.second = subtitle?.id?.takeIf { found }
-        if (!found) prefs.edit().putString("subtitle2", subtitle?.id).apply()
+        secondPicked = if (found) null else subtitle?.language ?: "off"
         retime()
         panel.refresh()
     }
 
+    /**
+     * The second line's subtitle from the sites when 30nama has none in its language: the best match,
+     * looked for once a file and shown without a word; with none, the first stays alone where it
+     * always sits.
+     */
+    private fun fillSecond() {
+        val language = secondLanguage ?: return
+        val wanted = wanted() ?: return
+        if (finds.filling != null || secondPicked != null || shownSubtitle()?.language == language || secondChoices().any { it.language == language }) return
+        val finds = finds
+        finds.filling = lifecycleScope.launch {
+            if (finds.results?.isSuccess != true && finds.search?.isActive != true) search()
+            finds.search?.join()
+            // Two tries at most: SubSource turns away whoever asks for much at once.
+            for (found in finds.results?.getOrNull().orEmpty().filter { it.language == language }.sortedBy { it.hearingImpaired }.take(2)) {
+                val file = runCatching { Subtitles.download(found, wanted.episode, File(requireContext().cacheDir, "subtitles")) }
+                    .onFailure { if (it is CancellationException) throw it }.getOrNull() ?: continue
+                // Unless the viewer has picked meanwhile.
+                if (secondPicked == null && finds.second == null) addSecond(found, file)
+                break
+            }
+        }.also { job -> job.invokeOnCompletion { view?.post { if (panel.shows(subtitlesPage) || panel.shows(secondPage)) panel.refresh() } } }
+    }
+
+    /** [file] as this file's second line, moved by [offset] as the subtitle it was made from was. */
+    private fun addSecond(found: Subtitles.Found, file: File, offset: Long = 0L) {
+        val config = configured(found, file, finds.below.values, "below${finds.below.size}")
+        finds.below[found] = config
+        if (offset != 0L) offsets[timingKey(config)] = offset
+        applySecond(config)
+    }
+
     private fun secondSubtitles(): Page {
+        val title = getString(R.string.subtitle_second)
+        val language = secondLanguage ?: return Page(title, emptyList())
         val current = secondSubtitle()
         val choices = Group(null, listOf(Choice(getString(R.string.subtitle_second_off), current == null) { applySecond(null) }) +
             secondChoices().map { Choice(it.label.orEmpty(), it.id == current?.id) { applySecond(it) } })
-        val timing = current?.let {
-            Group(null, listOf(Choice(getString(R.string.subtitle_timing), null, timingText(offset(second = true))) { panel.push(secondTimingPage) }))
-        }
-        return Page(getString(R.string.subtitle_second), listOf(listOfNotNull(choices, timing)))
+        val more = Group(null, listOfNotNull(
+            Choice(getString(R.string.subtitle_find_language, languageName(language)), null) { findSubtitles(findSecondPage) }.takeIf { wanted() != null },
+            Translator.model?.takeIf { language != "en" && canTranslate(finds.below) }?.let { model ->
+                Choice(getString(R.string.subtitle_translate, languageName(language)), null, translateDetail(model, finds.lower)) {
+                    panel.push(translateSecondPage)
+                }
+            },
+            current?.let { Choice(getString(R.string.subtitle_timing), null, timingText(offset(second = true))) { panel.push(secondTimingPage) } },
+        ))
+        val filling = finds.filling?.isActive == true
+        return Page(title, listOf(listOf(choices, more)), note = getString(R.string.subtitle_searching).takeIf { filling }, busy = filling)
     }
 
     /** A subtitle language ("fa", "en"…) or "off", saved for later titles. */
     private fun applySubtitle(language: String) {
         finds.picked = null
-        prefs.edit().putString("subtitle", language).apply()
+        Settings.subtitle = language
         applyTrackPreferences()
         applySubtitleStyle() // the new language's direction
         retime()
+        fillSecond()
     }
 
     // ---- Find subtitles: the subtitle sites (Subtitles.kt) searched for exactly what plays, when
@@ -1608,26 +1644,33 @@ class PlayerFragment : VideoSupportFragment() {
         val added = LinkedHashMap<Subtitles.Found, MediaItem.SubtitleConfiguration>()
         /** The added subtitle showing now, by its configuration's id; null leaves it to the saved language. */
         var picked: String? = null
-        /** The added subtitle picked as the second one, by id. */
+        /** Those found for the second line, which one was picked by its id, and the lookup for one ([fillSecond]). */
+        val below = LinkedHashMap<Subtitles.Found, MediaItem.SubtitleConfiguration>()
         var second: String? = null
-        /** Persian being made ([translate]): the job, what it is doing while it runs, and why it stopped. */
-        var translation: Job? = null
-        var translating: String? = null
-        var untranslated: Throwable? = null
+        var filling: Job? = null
+        val first = Making()
+        val lower = Making()
 
         fun cancel() {
-            search?.cancel()
-            download?.cancel()
-            translation?.cancel()
+            for (job in listOf(search, download, filling, first.job, lower.job)) job?.cancel()
         }
+    }
+
+    /** A line's subtitle being made ([translate]): the job, what it is doing while it runs, and why it stopped. */
+    private class Making {
+        var job: Job? = null
+        var now: String? = null
+        var failure: Throwable? = null
     }
 
     private var finds = Finds()
 
     /** The search page as one value, so the panel can tell whether it still shows it ([PlayerPanel.shows]). */
-    private val findPage: () -> Page = { foundSubtitles() }
+    private val findPage: () -> Page = { foundSubtitles(second = false) }
+    private val findSecondPage: () -> Page = { foundSubtitles(second = true) }
     private val subtitlesPage: () -> Page = { audioAndSubtitles() }
-    private val translatePage: () -> Page = { translation() }
+    private val translatePage: () -> Page = { translation(second = false) }
+    private val translateSecondPage: () -> Page = { translation(second = true) }
     private val secondPage: () -> Page = { secondSubtitles() }
     private val firstTimingPage: () -> Page = { subtitleTiming(second = false) }
     private val secondTimingPage: () -> Page = { subtitleTiming(second = true) }
@@ -1648,7 +1691,8 @@ class PlayerFragment : VideoSupportFragment() {
         val sizes = qualities.mapNotNull { q -> q.str("label")?.takeIf { it.any(Char::isDigit) } }
         val size = qualities.getOrNull(quality)?.str("label")?.takeIf { it in sizes } ?: sizes.maxByOrNull { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
         val release = listOfNotNull(info?.str("title", "english"), size).joinToString(" ")
-        return Subtitles.Wanted(title.imdbId, name, year()?.toIntOrNull(), season, file?.episodeNumber ?: 0, release, facts.optJSONArray("subtitle"))
+        return Subtitles.Wanted(title.imdbId, name, year()?.toIntOrNull(), season, file?.episodeNumber ?: 0, release, facts.optJSONArray("subtitle"),
+            (Subtitles.MAIN + listOfNotNull(Settings.subtitleSecond)).distinct())
     }
 
     /** The title's year, wherever the stream's answer keeps it, else the one its English name ends in ("Dune 2021"). */
@@ -1659,9 +1703,9 @@ class PlayerFragment : VideoSupportFragment() {
     }
 
     /** The search page, searching unless this file's answer is in hand or on its way (a failed one searches again). */
-    private fun findSubtitles() {
+    private fun findSubtitles(page: () -> Page) {
         if (finds.search?.isActive != true && finds.results?.isSuccess != true) search()
-        panel.push(findPage)
+        panel.push(page)
     }
 
     private fun search() {
@@ -1670,20 +1714,21 @@ class PlayerFragment : VideoSupportFragment() {
         finds.results = null
         finds.search = lifecycleScope.launch {
             finds.results = runCatching { Subtitles.search(wanted) }.onFailure { if (it is CancellationException) throw it }
-            if (panel.shows(findPage)) panel.refresh()
+            if (panel.shows(findPage) || panel.shows(findSecondPage)) panel.refresh()
         }
     }
 
     /**
-     * What the subtitle sites have: Persian, then English, each row a release's name (what tells
-     * whether it is timed for this file) over its source and, when known, its downloads and whether
-     * it is for the hearing impaired. Searching, nothing found and a failure each say so in place;
-     * a failure offers to search again.
+     * What the subtitle sites have: Persian, then English, or the [second] line's language, each row
+     * a release's name (what tells whether it is timed for this file) over its source and, when
+     * known, its downloads and whether it is for the hearing impaired. Searching, nothing found and
+     * a failure each say so in place; a failure offers to search again.
      */
-    private fun foundSubtitles(): Page {
-        val title = getString(R.string.subtitle_find)
+    private fun foundSubtitles(second: Boolean): Page {
+        val languages = if (second) listOfNotNull(secondLanguage) else Subtitles.MAIN
+        val title = if (second) getString(R.string.subtitle_find_language, languages.joinToString { languageName(it) }) else getString(R.string.subtitle_find)
         val answer = finds.results ?: return Page(title, emptyList(), note = getString(R.string.subtitle_searching), busy = true)
-        val results = answer.getOrElse { error ->
+        val results = answer.map { all -> all.filter { it.language in languages } }.getOrElse { error ->
             val again = Choice(getString(R.string.subtitle_search_again), false) {
                 search()
                 panel.refresh()
@@ -1694,13 +1739,17 @@ class PlayerFragment : VideoSupportFragment() {
             return Page(title, emptyList(), note = getString(if (wanted()?.isEpisode == true) R.string.subtitle_none_episode else R.string.subtitle_none_film))
         }
         val groups = results.groupBy { it.language }.map { (language, list) ->
-            Group(languageName(language), list.map { found ->
+            Group(languageName(language).takeIf { !second }, list.map { found -> // the second line's page has it in its title
                 // Dots break nowhere: a zero-width space after each lets a long release name wrap at them.
-                Choice(found.release.replace(".", ".\u200B"), finds.added[found]?.let { it.id == finds.picked } == true, detail(found)) { fetch(found) }
+                Choice(found.release.replace(".", ".\u200B"), checked(found, second), detail(found)) { fetch(found, second) }
             })
         }
         return Page(title, listOf(groups))
     }
+
+    /** Whether [found] is what shows on its line now. */
+    private fun checked(found: Subtitles.Found, second: Boolean) =
+        if (second) finds.below[found]?.let { it.id == secondSubtitle()?.id } == true else finds.added[found]?.let { it.id == finds.picked } == true
 
     /** A result's quiet line: its source and what else it says of itself, or how its download is going. */
     private fun detail(found: Subtitles.Found): String {
@@ -1722,13 +1771,14 @@ class PlayerFragment : VideoSupportFragment() {
 
     /**
      * Downloads [found] (one at a time: a second pick replaces the first) and plays it from where the
-     * video is. The panel then steps back to Audio & Subtitles, where it shows as the current
-     * choice, the remote on it. A failure says why on its row.
+     * video is, or under the first as the [second] line. The panel then steps back a page, where it
+     * shows as the current choice, the remote on it. A failure says why on its row.
      */
-    private fun fetch(found: Subtitles.Found) {
+    private fun fetch(found: Subtitles.Found, second: Boolean) {
         val finds = finds
-        finds.added[found]?.let {
-            pickFound(it.id)
+        val page = if (second) findSecondPage else findPage
+        (if (second) finds.below else finds.added)[found]?.let {
+            if (second) applySecond(it) else pickFound(it.id)
             panel.back()
             return
         }
@@ -1742,26 +1792,30 @@ class PlayerFragment : VideoSupportFragment() {
             // ponytail: the files stay in the cache dir for Android to clear; delete them per viewing if it ever fills.
             val got = runCatching { Subtitles.download(found, episode, dir) }.onFailure { if (it is CancellationException) throw it }
             finds.downloading = null
-            got.onSuccess { add(found, it) }.onFailure { finds.failed[found] = it }
-            if (!panel.shows(findPage)) return@launch
+            got.onSuccess { if (second) addSecond(found, it) else add(found, it) }.onFailure { finds.failed[found] = it }
+            if (!panel.shows(page)) return@launch
             if (got.isSuccess) panel.back() else panel.refresh()
         }
     }
 
-    /**
-     * [file] beside 30nama's subtitles, labelled with its language and site («فارسی از SubDL», a
-     * number after a second one), the item re-set where it plays (setSource), and showing, moved by
-     * [offset] as the subtitle it was made from was.
-     */
-    private fun add(found: Subtitles.Found, file: File, offset: Long = 0L) {
+    /** [file] as a subtitle, labelled with its language and site («فارسی از SubDL», a number after a second one [among] those there). */
+    private fun configured(found: Subtitles.Found, file: File, among: Collection<MediaItem.SubtitleConfiguration>, id: String): MediaItem.SubtitleConfiguration {
         val name = getString(R.string.subtitle_found, languageName(found.language), found.source)
-        val same = finds.added.values.count { it.label?.startsWith(name) == true }
-        val config = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
+        val same = among.count { it.label?.startsWith(name) == true }
+        return MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file))
             .setMimeType(Subtitles.mimeType(file))
             .setLanguage(found.language)
             .setLabel(if (same == 0) name else "$name ${(same + 1).toString().localDigits()}")
-            .setId("found${finds.added.size}")
+            .setId(id)
             .build()
+    }
+
+    /**
+     * [file] beside 30nama's subtitles, the item re-set where it plays (setSource), and showing,
+     * moved by [offset] as the subtitle it was made from was.
+     */
+    private fun add(found: Subtitles.Found, file: File, offset: Long = 0L) {
+        val config = configured(found, file, finds.added.values, "found${finds.added.size}")
         finds.added[found] = config
         finds.picked = config.id
         if (offset != 0L) offsets[timingKey(config)] = offset
@@ -1777,94 +1831,102 @@ class PlayerFragment : VideoSupportFragment() {
         retime()
     }
 
-    // ---- Make Persian subtitles: an English one, 30nama's or the subtitle sites', translated by the
-    // ---- model the viewer keyed (Translator.kt). Kept on disk, so making it again costs nothing. ----
+    // ---- Make Persian subtitles, or the second line's in its language: an English one, 30nama's or
+    // ---- the subtitle sites', translated by the model the viewer keyed (Translator.kt). Kept on
+    // ---- disk, so making it again costs nothing. ----
 
-    /** While a model has a key, there is English to start from, and this file has no Persian made yet. */
-    private fun canTranslate() = finds.added.keys.none { it.ref == TRANSLATED } && (englishSource() != null || wanted() != null)
+    /** While a model has a key, there is English to start from, and this file has none made yet [among] those found for its line. */
+    private fun canTranslate(among: Map<Subtitles.Found, MediaItem.SubtitleConfiguration>) =
+        among.keys.none { it.ref == TRANSLATED } && (englishSource() != null || wanted() != null)
 
     /** The row's quiet line: which model translates, how far it has got, or why it stopped. */
-    private fun translateDetail(model: Translator.Model) =
-        finds.untranslated?.let { translateError(it, model) } ?: finds.translating ?: getString(R.string.subtitle_translate_by, model.name)
+    private fun translateDetail(model: Translator.Model, making: Making) =
+        making.failure?.let { translateError(it, model) } ?: making.now ?: getString(R.string.subtitle_translate_by, model.name)
 
     /**
      * Where the making stands, beside a spinner, over Keep watching (under the remote, saying it comes
      * on by itself); a failure says why and offers to try again.
      */
-    private fun translation(): Page {
-        val title = getString(R.string.subtitle_translate)
+    private fun translation(second: Boolean): Page {
+        val making = if (second) finds.lower else finds.first
+        val title = getString(R.string.subtitle_translate, languageName(if (second) secondLanguage ?: "fa" else "fa"))
         val model = Translator.model ?: return Page(title, emptyList())
-        finds.untranslated?.let { error ->
+        making.failure?.let { error ->
             val again = Choice(getString(R.string.subtitle_translate_again), false) {
-                finds.untranslated = null
+                making.failure = null
                 panel.refresh()
             }
             return Page(title, listOf(listOf(Group(null, listOf(again)))), note = translateError(error, model))
         }
-        if (finds.translating == null) {
+        if (making.now == null) {
             val cost = String.format(Locale.US, "%.2f", model.cents / 100.0)
                 .let { if (Api.language == "fa") it.replace('.', '٫').persianDigits() else it }
             val note = getString(if (model.free) R.string.translation_confirm_free else R.string.translation_confirm_cost, model.name, cost)
             val cancel = Choice(getString(R.string.sheet_cancel), null) { panel.back() }
-            val start = Choice(getString(R.string.translation_confirm), null) { translate(); panel.refresh() }
+            val start = Choice(getString(R.string.translation_confirm), null) { translate(second); panel.refresh() }
             return Page(title, listOf(listOf(Group(null, listOf(cancel, start)))), note = note)
         }
         val watch = Choice(getString(R.string.subtitle_translate_watch), false, getString(R.string.subtitle_translate_wait)) { panel.close(controls = false) }
         val stop = Choice(getString(R.string.translation_stop), null) {
-            finds.translation?.cancel()
-            finds.translating = null
+            making.job?.cancel()
+            making.now = null
             panel.back()
             requireContext().toast(getString(R.string.translation_stopped))
         }
-        return Page(title, listOf(listOf(Group(null, listOf(watch, stop)))), note = finds.translating, busy = true)
+        return Page(title, listOf(listOf(Group(null, listOf(watch, stop)))), note = making.now, busy = true)
     }
 
     /**
-     * Makes this file's Persian, unless it is on its way: the English found, parsed and sent in parts
-     * ([Translator]), the Persian written beside the other found files and played from where the video
-     * is, as a found one is. The page steps back to Audio & Subtitles, where it shows checked; a viewer
+     * Makes this file's Persian, or its [second] line, unless it is on its way: the English found, parsed
+     * and sent in parts ([Translator]), the result written beside the other found files and played from
+     * where the video is, as a found one is. The page steps back to the one before, where it shows checked; a viewer
      * who went back to the film is told in a notice either way.
      */
-    private fun translate() {
+    private fun translate(second: Boolean) {
         if (sessionId != Api.sessionId) return
         val model = Translator.model ?: return
         val key = model.provider.key
         val finds = finds
-        if (finds.translation?.isActive == true) return
-        finds.untranslated = null
-        finds.translating = getString(R.string.subtitle_translate_finding)
-        finds.translation = lifecycleScope.launch {
+        val making = if (second) finds.lower else finds.first
+        val language = if (second) secondLanguage ?: return else "fa"
+        val pages = if (second) translateSecondPage to secondPage else translatePage to subtitlesPage
+        fun say(done: Float) {
+            making.now = getString(R.string.subtitle_translating, (done * 100).toInt().toString().localDigits())
+            if (panel.shows(pages.first) || panel.shows(pages.second)) panel.refresh()
+        }
+        if (making.job?.isActive == true) return
+        making.failure = null
+        making.now = getString(R.string.subtitle_translate_finding)
+        making.job = lifecycleScope.launch {
             val made = runCatching {
                 val source = englishSource() ?: englishFromSites()
                 val lines = Translator.lines(cuesOf(source))
                 if (lines.isEmpty()) throw Subtitles.Unreadable()
                 val context = requireContext()
-                showTranslating(finds, 0f)
+                say(0f)
                 val made = Translator.subtitle(File(context.filesDir, "translations"), File(context.filesDir, "subtitle-work"),
-                    model, lines, about(), key = key, previousCache = File(context.cacheDir, "subtitles")) { showTranslating(finds, it) }
+                    model, lines, about(), key = key, previousCache = File(context.cacheDir, "subtitles"), to = language, progress = ::say)
                 source to made
             }.onFailure { if (it is CancellationException) throw it }
-            finds.translating = null
-            made.onSuccess { (source, file) -> add(Subtitles.Found(model.provider.id, "fa", "", 0, false, TRANSLATED), file, offsets[timingKey(source)] ?: 0L) }
-                .onFailure { finds.untranslated = it }
+            making.now = null
+            made.onSuccess { (source, file) ->
+                val found = Subtitles.Found(model.provider.id, language, "", 0, false, TRANSLATED)
+                val offset = offsets[timingKey(source)] ?: 0L
+                if (second) addSecond(found, file, offset) else add(found, file, offset)
+            }.onFailure { making.failure = it }
             when {
-                panel.shows(translatePage) -> if (made.isSuccess) panel.back() else panel.refresh()
+                panel.shows(pages.first) -> if (made.isSuccess) panel.back() else panel.refresh()
                 else -> {
-                    if (panel.shows(subtitlesPage)) panel.refresh()
-                    requireContext().toast(made.fold({ getString(R.string.subtitle_translated) }, { translateError(it, model) }))
+                    if (panel.shows(pages.second)) panel.refresh()
+                    requireContext().toast(made.fold({ getString(R.string.subtitle_translated, languageName(language)) }, { translateError(it, model) }))
                 }
             }
         }
     }
 
-    private fun showTranslating(finds: Finds, done: Float) {
-        finds.translating = getString(R.string.subtitle_translating, (done * 100).toInt().toString().localDigits())
-        if (panel.shows(translatePage) || panel.shows(subtitlesPage)) panel.refresh()
-    }
-
     /** The English to translate: the one showing, else 30nama's, else one found for this file; null with none. */
     private fun englishSource(): MediaItem.SubtitleConfiguration? {
-        val all = file?.let(::ownSubtitles).orEmpty() + finds.added.values
+        val all = file?.let(::ownSubtitles).orEmpty() + finds.added.values + finds.below.values
         return shownSubtitle()?.takeIf { it.language == "en" } ?: all.firstOrNull { it.language == "en" }
     }
 
@@ -1918,16 +1980,14 @@ class PlayerFragment : VideoSupportFragment() {
 
     /** Offsets (ms, later is positive) for this viewing, by [timingKey]; none leaves the subtitle to ExoPlayer. 30nama's own are also kept per title ([timingPref]). */
     private val offsets = HashMap<String, Long>()
-    /** The subtitle [timing] is loading or following, by [timingKey]. */
-    private var timingFor: String? = null
+    /** The subtitles [timing] is loading or following, by [timingKey]: a shifted one, or two at once, the upper first. */
+    private var timingFor: List<String>? = null
     private var timing: Job? = null
-    /** Bumped when the playhead or an offset jumps: each follower ([follow]) then looks again. */
-    private val timingChanged = MutableStateFlow(0)
-    /** The second subtitle's follower and which subtitle it is for, by [timingKey]. */
-    private var secondFor: String? = null
-    private var secondJob: Job? = null
+    private val timingChanged = Channel<Unit>(Channel.CONFLATED)
     /** ExoPlayer's text track is off and [timing] draws the cues. */
     private var retimed = false
+    /** Second subtitles that would not load, by [timingKey]: one line then, until picked again. */
+    private val unread = HashSet<String>()
 
     /** An offset belongs to a subtitle on one file: the same season's zip found for two episodes is timed for each. */
     private fun timingKey(subtitle: MediaItem.SubtitleConfiguration) = "${file?.str("info", "file_id")} ${subtitle.uri}"
@@ -1955,91 +2015,73 @@ class PlayerFragment : VideoSupportFragment() {
         (if (second) secondSubtitle() else shownSubtitle())?.let { offsets[timingKey(it)] } ?: 0L
 
     /**
-     * The shown subtitle at its offset. At none ExoPlayer draws it, exactly as before there was an
-     * offset. Otherwise its file is read and parsed once ([cuesOf]), ExoPlayer's text track goes off,
-     * and its cues follow the playhead from here, the offset read afresh each tick, so a step shows
-     * at once: no reload, no re-buffer. Called whenever the subtitle or its offset may have changed.
+     * The shown subtitle at its offset. At none, and alone, ExoPlayer draws it, exactly as before
+     * there was an offset or a second one. Otherwise its file, and the second's, is read and parsed
+     * once ([cuesOf]), ExoPlayer's text track goes off (it plays one, and drew it a few frames apart
+     * from ours), and the cues follow the playhead from here, the offsets read afresh each tick, so
+     * a step shows at once: no reload, no re-buffer. Called whenever a subtitle or its offset may
+     * have changed.
      */
     private fun retime() {
-        retimeSecond()
-        val subtitle = shownSubtitle() ?: return untime()
-        val key = timingKey(subtitle)
-        if ((offsets[key] ?: 0L) == 0L) return untime()
-        if (key == timingFor) {
-            timingChanged.value++
+        val upper = shownSubtitle()
+        val lower = secondSubtitle()
+        if (lower == null && (upper == null || offset() == 0L)) return untime()
+        val keys = listOfNotNull(upper, lower).map(::timingKey)
+        if (keys == timingFor) {
+            timingChanged.trySend(Unit)
             return
         }
         untime()
-        timingFor = key
-        timing = lifecycleScope.launch {
-            val timed = runCatching {
-                val groups = cuesOf(subtitle)
-                withContext(Dispatchers.Default) { CueTimeline(groups) }
+        timingFor = keys
+        // Dispatched, not at once: a failure calls back in here, and must find this job in [timing].
+        timing = lifecycleScope.launch(Dispatchers.Main) {
+            val (above, below) = runCatching {
+                coroutineScope { listOf(upper, lower).map { async { it?.let { cuesOf(it) }.orEmpty() } }.awaitAll() }
             }.getOrElse {
                 if (it is CancellationException) throw it
-                // It stays where ExoPlayer draws it, and the panel shows it unmoved.
-                offsets.remove(key)
                 timingFor = null
-                requireContext().toast(getString(R.string.subtitle_timing_error))
+                requireContext().toast(getString(if (lower != null) R.string.subtitle_second_error else R.string.subtitle_timing_error))
+                // Two fall back to one; that one, shifted, stays where ExoPlayer draws it, and the panel shows it unmoved.
+                if (lower != null) unread += timingKey(lower) else offsets.remove(keys[0])
                 panel.refresh()
+                if (lower != null) retime()
                 return@launch
             }
             retimed = true
             applyTrackPreferences()
-            follow(timed, key, ::showCues)
+            follow(upper, above, lower, below)
         }
     }
 
-    /**
-     * The second subtitle: ExoPlayer plays one text track, so this one is always read ([cuesOf]) and
-     * followed from here, at its own offset.
-     */
-    private fun retimeSecond() {
-        val subtitle = secondSubtitle()
-        val key = subtitle?.let(::timingKey)
-        if (key == secondFor) {
-            timingChanged.value++
-            drawCues() // the first one may have changed language
-            return
-        }
-        secondJob?.cancel()
-        secondFor = key
-        secondCues = emptyList()
-        drawCues()
-        if (subtitle == null || key == null) return
-        secondJob = lifecycleScope.launch {
-            val timed = runCatching {
-                val groups = cuesOf(subtitle)
-                withContext(Dispatchers.Default) { CueTimeline(groups) }
-            }.getOrElse {
-                if (it is CancellationException) throw it
-                secondFor = null
-                drawCues()
-                requireContext().toast(getString(R.string.subtitle_second_error))
-                return@launch
-            }
-            follow(timed, key) {
-                secondCues = it
-                drawCues()
-            }
-        }
-    }
-
-    /** [timed]'s cues against the playhead, at [key]'s offset, to [show], for as long as the screen does. */
-    private suspend fun follow(timed: CueTimeline, key: String, show: (List<Cue>) -> Unit) {
+    /** Draws [upper]'s cues, over [lower]'s when there is one, against the playhead, for as long as the screen shows. */
+    private suspend fun follow(
+        upper: MediaItem.SubtitleConfiguration?, above: List<CuesWithTiming>,
+        lower: MediaItem.SubtitleConfiguration?, below: List<CuesWithTiming>,
+    ) {
+        fun offset(subtitle: MediaItem.SubtitleConfiguration?) = subtitle?.let { offsets[timingKey(it)] } ?: 0L
+        val top = withContext(Dispatchers.Default) { CueTimeline(above) }
+        var bottom = CueTimeline(emptyList())
+        var apart: Long? = null
         repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var shown: List<Cue>? = null
+            var shown: Pair<List<Cue>, List<Cue>>? = null
             while (true) {
-                val seen = timingChanged.value
-                val at = (player.currentPosition - (offsets[key] ?: 0L)) * 1000
-                val now = timed.at(at)
-                if (now != shown) show(now)
+                val shift = (offset(lower) - offset(upper)) * 1000
+                if (shift != apart) {
+                    bottom = withContext(Dispatchers.Default) { CueTimeline(paired(below, above, shift)) }
+                    apart = shift
+                }
+                val at = (player.currentPosition - offset(upper)) * 1000
+                val now = top.at(at) to bottom.at(at - shift)
+                if (now != shown) {
+                    if (lower == null) showCues(now.first)
+                    else showText(stackSubtitles(joined(now.first), upper?.language, joined(now.second), lower.language, Settings.subtitleGapShare))
+                }
                 shown = now
-                val next = timed.next(at)
+                val next = listOfNotNull(top.next(at), bottom.next(at - shift)?.plus(shift)).minOrNull()
                 if (player.isPlaying && next != null) {
                     val waitMs = kotlin.math.ceil((next - at) / (1000.0 * player.playbackParameters.speed)).toLong()
-                    withTimeoutOrNull(waitMs.coerceAtLeast(1)) { timingChanged.first { it != seen } }
-                } else timingChanged.first { it != seen }
+                    withTimeoutOrNull(waitMs.coerceAtLeast(1)) { timingChanged.receive() }
+                } else timingChanged.receive()
             }
         }
     }
@@ -2069,7 +2111,7 @@ class PlayerFragment : VideoSupportFragment() {
         }
         return withContext(Dispatchers.Default) {
             val text = Subtitles.decode(bytes, subtitle.language.orEmpty())
-            val parser = Subtitles.Parsers().create(Format.Builder().setSampleMimeType(subtitle.mimeType).build())
+            val parser = Subtitles.Parsers().create(Format.Builder().setSampleMimeType(subtitle.mimeType).setLanguage(subtitle.language).build())
             buildList { parser.parse(text.toByteArray(), SubtitleParser.OutputOptions.allCues()) { add(it) } }
         }
     }
@@ -2096,8 +2138,8 @@ class PlayerFragment : VideoSupportFragment() {
             val key = timingKey(subtitle)
             val offset = if (by == 0L) 0L else ((offsets[key] ?: 0L) + by).coerceIn(-TIMING_MAX_MS, TIMING_MAX_MS)
             if (offset == 0L) offsets.remove(key) else offsets[key] = offset
-            // Only 30nama's own keep it with the title.
-            if (subtitle !in finds.added.values) prefs.edit().apply { if (offset == 0L) remove(timingPref(subtitle)) else putLong(timingPref(subtitle), offset) }.apply()
+            // A found one's is for its file alone; 30nama's own keep it with the title.
+            if (subtitle !in finds.added.values && subtitle !in finds.below.values) prefs.edit().apply { if (offset == 0L) remove(timingPref(subtitle)) else putLong(timingPref(subtitle), offset) }.apply()
             retime()
         }
         panel.refresh()

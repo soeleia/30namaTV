@@ -46,6 +46,7 @@
 
     <string name="settings_subtitle_language">Subtitle language</string>
     <string name="settings_subtitle_language_help">The subtitles playback starts with, when the title has them. Choosing in the player changes this too.</string>
+    <string name="settings_subtitle_second_help">Another line under the main subtitle, for learning a language. When 30nama doesn\'t have it, the app looks for it on the subtitle sites. If there is none, the main subtitle shows alone.</string>
     <string name="settings_subtitle_size_help">Judge it from the sofa: the sample below is the real size, in the real place.</string>
     <string name="settings_subtitle_color_help">Yellow reads better over bright scenes.</string>
     <string name="settings_subtitle_background_help">Translucent keeps text readable while covering less of the picture.</string>

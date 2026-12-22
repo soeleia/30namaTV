@@ -205,6 +205,41 @@ class SubtitlesTest {
         assertEquals("Hush.2016.WEBRip.XviD.MP3-RARBG", found.first { it.language == "fa" }.release) // its trailing tab gone
     }
 
+    /** The second subtitle's language: SubSource lists Spanish under three names, and none of it to who didn't ask. */
+    @Test
+    fun anotherLanguage() {
+        val rows = JSONArray()
+        for ((id, language) in listOf("spanish_latin_america", "english", "spanish", "korean").withIndex()) {
+            rows.put(JSONObject().put("id", id).put("language", language).put("release_info", "Film.1080p").put("link", "film/$language/$id"))
+        }
+        val answer = JSONObject().put("subtitles", rows)
+        fun found(vararg languages: String) =
+            Subtitles.subSourceFound(answer, Subtitles.Wanted(null, "Film", 2016, 0, 0, languages = languages.toList())).map { it.language }
+        assertEquals(listOf("es", "en", "es"), found("fa", "en", "es"))
+        assertEquals(listOf("en"), found("fa", "en"))
+    }
+
+    /** Files from before UTF-8, each in its own language's code page. */
+    @Test
+    fun codePages() {
+        for ((language, page, text) in listOf(
+            Triple("es", "windows-1252", "¿Dónde está el niño?"),
+            Triple("tr", "windows-1254", "Şimdi gidiyoruz, değil mi?"),
+            Triple("ar", "windows-1256", "أين أنت يا صديقي؟"),
+            Triple("ko", "EUC-KR", "지금 어디에 있어요?"),
+            Triple("ja", "Shift_JIS", "今どこにいるの？"),
+        )) assertEquals(text, Subtitles.decode(text.toByteArray(charset(page)), language))
+    }
+
+    /** A name spelt with a Persian letter (گ) does not make an Arabic file Persian. */
+    @Test
+    fun arabicStaysArabic() {
+        val text = "هل كان گاندي هنا في ١٩٤٥؟"
+        assertEquals(text, Subtitles.decode(text.toByteArray(), "ar"))
+        assertEquals(listOf(text), Subtitles.cleaned(listOf(text), "ar"))
+        assertEquals("هل کان گاندی هنا فی ۱۹۴۵؟", Subtitles.decode(text.toByteArray(), "fa"))
+    }
+
     @Test
     fun episodesNamed() {
         val fifth = Subtitles.Wanted(null, "Show", null, 2, 5)

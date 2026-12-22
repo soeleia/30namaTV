@@ -54,7 +54,7 @@ class PerformanceChecks : Instrumentation() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onStart() {
         waitForIdleSync()
-        if (requestedCheck in setOf("controls", "title", "subtitles", "translate", "skip", "playback", "watched", "cards")) {
+        if (requestedCheck in setOf("controls", "title", "subtitles", "secondsubtitle", "translate", "skip", "playback", "watched", "cards")) {
             PlayerActivity.testMediaSource = {
                 androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
             }
@@ -67,6 +67,7 @@ class PerformanceChecks : Instrumentation() {
             "alignment" -> return AlignmentChecks.run(this)
             "trailer" -> return TrailerChecks.run(this)
             "subtitles" -> return SubtitleChecks.run(this)
+            "secondsubtitle" -> return SubtitleChecks.run(this, two = true)
             "translate" -> return TranslateChecks.run(this)
             "skip" -> return SkipChecks.run(this)
             "playback" -> return PlaybackChecks.run(this)

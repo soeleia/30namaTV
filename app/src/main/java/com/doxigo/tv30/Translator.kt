@@ -30,8 +30,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Persian subtitles written by a language model from an English one, for a title nobody has
- * subtitled in Persian: the model picked in Settings, else the best of Claude, OpenAI or Gemini,
+ * Persian subtitles (or another language's, for the second line) written by a language model from an
+ * English one, for a title nobody has subtitled in it: the model picked in Settings, else the best of Claude, OpenAI or Gemini,
  * whichever the viewer brought a key to first in that order, else (the developer's builds only) `anthropic.key`, `openai.key`, `gemini.key` in
  * local.properties. API keys only; the viewer pays the provider, or Gemini's free tier does.
  *
@@ -151,10 +151,12 @@ object Translator {
 
     private val saving = Mutex()
 
+    /** [lines] in the language [to], as a file kept in [cache]: made again, it costs nothing. */
     suspend fun subtitle(cache: File, work: File, model: Model, lines: List<Line>, about: About,
-                         key: String = model.provider.key, previousCache: File? = null, progress: (Float) -> Unit = {}): File = saving.withLock {
+                         key: String = model.provider.key, previousCache: File? = null, to: String = "fa", progress: (Float) -> Unit = {}): File = saving.withLock {
         val (output, batches) = withContext(Dispatchers.IO) {
-            val input = model.id + srt(lines, lines.map { it.text })
+            // Persian's names say nothing of the language: those already on disk stay good.
+            val input = model.id + (if (to == "fa") "" else to) + srt(lines, lines.map { it.text })
             val legacy = File(cache, "${model.provider.id}-${input.hashCode().toUInt()}.srt")
             val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray()).joinToString("") { "%02x".format(it) }
             val name = "${model.provider.id}-$digest"
@@ -170,7 +172,7 @@ object Translator {
             withContext(Dispatchers.IO) { batches.deleteRecursively() }
             return@withLock output
         }
-        val translated = translate(model, lines, about, key, batches, progress)
+        val translated = translate(model, lines, about, key, batches, to, progress)
         withContext(Dispatchers.IO) {
             writeWhole(output, srt(lines, translated))
             batches.deleteRecursively()
@@ -198,7 +200,7 @@ object Translator {
     }
 
     suspend fun translate(model: Model, lines: List<Line>, about: About, key: String = model.provider.key,
-                          batches: File? = null, progress: (Float) -> Unit = {}): List<String> = coroutineScope {
+                          batches: File? = null, to: String = "fa", progress: (Float) -> Unit = {}): List<String> = coroutineScope {
         val gate = Semaphore(PARALLEL)
         val done = AtomicInteger()
         lines.indices.chunked(PART).map { indices ->
@@ -206,7 +208,7 @@ object Translator {
                 gate.withPermit {
                     val file = batches?.let { File(it, "${indices.first()}.json") }
                     val previous = file?.let { withContext(Dispatchers.IO) { saved(it, indices.size) } }
-                    previous ?: part(model, key, lines, indices, about).also { texts ->
+                    previous ?: part(model, key, lines, indices, about, to).also { texts ->
                         if (file != null) withContext(NonCancellable + Dispatchers.IO) { writeWhole(file, JSONArray(texts).toString()) }
                     }
                 }.also {
@@ -217,15 +219,16 @@ object Translator {
         }.awaitAll().flatten()
     }
 
-    private suspend fun part(model: Model, key: String, lines: List<Line>, part: List<Int>, about: About): List<String> {
+    private suspend fun part(model: Model, key: String, lines: List<Line>, part: List<Int>, about: About, to: String): List<String> {
+        val system = if (to == "fa") SYSTEM else system(to)
         val got = HashMap<Int, String>()
         repeat(2) {
             val wanted = part.filter { it !in got }
-            if (wanted.isNotEmpty()) got += parse(ask(model, key, prompt(lines, wanted, about)), wanted.mapTo(HashSet()) { it + 1 }).mapKeys { it.key - 1 }
+            if (wanted.isNotEmpty()) got += parse(ask(model, key, system, prompt(lines, wanted, about)), wanted.mapTo(HashSet()) { it + 1 }).mapKeys { it.key - 1 }
         }
         // A truncated response must not checkpoint an unfinished batch as paid and complete.
         if (got.size != part.size) throw Refused(model.provider.id, Why.DOWN)
-        return part.map { polish(got.getValue(it)) }
+        return part.map { i -> got.getValue(i).let { if (to == "fa") polish(it) else it } }
     }
 
     /** The cues [wanted] (indexes into [lines]) as "#n" blocks, between the lines around them and after what plays. */
@@ -289,33 +292,33 @@ object Translator {
     private fun time(ms: Long) = String.format(Locale.US, "%02d:%02d:%02d,%03d", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 
     /** One part's answer, waiting out a provider that is too busy or too fast for us (three times, up to a minute). */
-    private suspend fun ask(model: Model, key: String, prompt: String): String {
+    private suspend fun ask(model: Model, key: String, system: String, prompt: String): String {
         var wait = 5_000L
         repeat(3) {
             try {
-                return call(model, key, prompt)
+                return call(model, key, system, prompt)
             } catch (e: Busy) {
                 delay((e.after ?: wait).coerceAtMost(60_000))
             }
             wait *= 3
         }
         return try {
-            call(model, key, prompt)
+            call(model, key, system, prompt)
         } catch (e: Busy) {
             throw Refused(model.provider.id, e.why)
         }
     }
 
-    private suspend fun call(model: Model, key: String, prompt: String): String = when (model.provider) {
-        GEMINI -> gemini(model, key, prompt)
-        CLAUDE -> claude(model, key, prompt)
-        else -> openAi(model, key, prompt)
+    private suspend fun call(model: Model, key: String, system: String, prompt: String): String = when (model.provider) {
+        GEMINI -> gemini(model, key, system, prompt)
+        CLAUDE -> claude(model, key, system, prompt)
+        else -> openAi(model, key, system, prompt)
     }
 
-    private suspend fun gemini(model: Model, key: String, prompt: String): String {
+    private suspend fun gemini(model: Model, key: String, system: String, prompt: String): String {
         fun text(value: String) = JSONObject().put("parts", JSONArray().put(JSONObject().put("text", value)))
         val body = JSONObject()
-            .put("systemInstruction", text(SYSTEM))
+            .put("systemInstruction", text(system))
             .put("contents", JSONArray().put(text(prompt).put("role", "user")))
             .put("generationConfig", JSONObject().put("maxOutputTokens", MAX_OUT).put("thinkingConfig", JSONObject().put("thinkingLevel", "low")))
             // Films have violence, sex and slurs in them; a translation must carry them, not stop at them.
@@ -330,11 +333,11 @@ object Translator {
         return text
     }
 
-    private suspend fun claude(model: Model, key: String, prompt: String): String {
+    private suspend fun claude(model: Model, key: String, system: String, prompt: String): String {
         val body = JSONObject()
             .put("model", model.id)
             .put("max_tokens", MAX_OUT)
-            .put("system", SYSTEM)
+            .put("system", system)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
             .put("output_config", JSONObject().put("effort", "low"))
             .put("fallbacks", "default")
@@ -344,10 +347,10 @@ object Translator {
         return reply.optJSONArray("content").objects().filter { it.str("type") == "text" }.joinToString("") { it.optString("text") }
     }
 
-    private suspend fun openAi(model: Model, key: String, prompt: String): String {
+    private suspend fun openAi(model: Model, key: String, system: String, prompt: String): String {
         val body = JSONObject()
             .put("model", model.id)
-            .put("instructions", SYSTEM)
+            .put("instructions", system)
             .put("input", prompt)
             .put("reasoning", JSONObject().put("effort", "low"))
             .put("max_output_tokens", MAX_OUT)
@@ -395,6 +398,30 @@ object Translator {
 
     suspend fun checkOpenAi(key: String) = Subtitles.check(
         Request.Builder().url("https://api.openai.com/v1/models").header("Authorization", "Bearer $key").build(), 401)
+
+    /** [SYSTEM]'s rules for any other language, by name: without its Persian spelling, examples and customs. */
+    // ponytail: one set for all; give a language its own, as Persian has, if its subtitles read poorly.
+    internal fun system(language: String): String {
+        val name = Locale.forLanguageTag(language).getDisplayLanguage(Locale.ENGLISH)
+        return """
+            You are an experienced $name subtitle translator. You turn English film and TV subtitles into $name subtitles that read as if a skilled translator wrote them for native speakers.
+
+            Each cue arrives as a line "#n" followed by its English text. Translate every cue under "Translate:". The lines under "Before:" and "After:" are the neighbouring dialogue, there only so you can follow the scene: do not translate them.
+
+            Reply with every cue under "Translate:", in the same order, each as its "#n" line followed by its $name text, and nothing else: no notes, no English, no cue left out, no two cues merged into one.
+
+            How the $name reads:
+            - Dialogue in natural spoken $name, as people talk, never stiff, bookish or word for word. Narration, letters, signs, on-screen text, news and formal speeches stay in written $name.
+            - The viewer may be learning $name: prefer common, standard words that a speaker anywhere would understand to local slang, unless the character's voice needs it.
+            - Translate what is meant, not the words, and exactly what is meant: add nothing, leave out nothing that matters, never turn a line's meaning around. Idioms and jokes become what a native speaker would say in that moment. Keep each speaker's tone and the weight of any swearing, never stars or dots.
+            - Where $name has familiar and formal ways to address someone, settle on one for each pair of characters from how they first speak, and keep it for the rest of the scene unless their relationship changes on screen.
+            - Subtitles are read in passing: at most two short lines (42 characters each, about 16 in Japanese or Korean), broken where a speaker would pause; a short line stays one line. When it runs long, say it more briefly. Each cue keeps to its own words: when a sentence runs across cues, split it so each cue matches what is being said while it shows.
+            - Names as $name media write them, spelt the same way every time.
+            - A cue whose lines start with "-" holds two speakers: keep one line each, each starting with "-".
+            - Sounds and speaker labels such as [door slams] or (SIGHS) are translated in the same brackets. Song lines marked ♪ are translated simply, ♪ kept.
+            - Keep "..." where the English trails off or is cut short. Use $name spelling, accents and punctuation throughout.
+        """.trimIndent()
+    }
 
     /**
      * How the three are told to write: as the best Persian subtitles read, speech in spoken Persian

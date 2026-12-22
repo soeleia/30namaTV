@@ -41,6 +41,7 @@ object TranslateChecks {
         val originalModel = Settings.translatorModel
         val prefs = targetContext.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
         val originalSubtitle = prefs.getString("subtitle", null)
+        val originalSecond = prefs.getString("subtitle2", null)
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
         val fixture = SystemClock.elapsedRealtime()
         val english = (1..CUES).joinToString("") { "$it\n${time(it * 2_000L)} --> ${time(it * 2_000L + 1_500)}\nLine $it (fixture $fixture).\n\n" }
@@ -67,7 +68,8 @@ object TranslateChecks {
                 check(failRemaining.await(20, TimeUnit.SECONDS))
                 true
             } else false
-            val text = JSONObject().put("text", ids.joinToString("\n") { "#$it\nسطر $it?" })
+            val line = if ("Spanish" in sent.toString()) "Línea" else "سطر"
+            val text = JSONObject().put("text", ids.joinToString("\n") { "#$it\n$line $it?" })
             val (code, body) = if (refused) 401 to """{"error":{"message":"invalid key"}}""" else 200 to when (request.url.host) {
                 "generativelanguage.googleapis.com" -> JSONObject().put("candidates", org.json.JSONArray().put(JSONObject().put("content", JSONObject().put("parts", org.json.JSONArray().put(text)))))
                 "api.anthropic.com" -> JSONObject().put("stop_reason", "end_turn").put("content", org.json.JSONArray().put(text.put("type", "text")))
@@ -91,11 +93,11 @@ object TranslateChecks {
                     provider = checkNotNull(Translator.model).provider
                     Api.user = null
                     Api.language = language
-                    prefs.edit().putString("subtitle", "fa").apply()
+                    prefs.edit().putString("subtitle", "fa").putString("subtitle2", "es").apply()
                 }
                 forget()
                 var fragment = open(language)
-                val label = fragment.getString(R.string.subtitle_translate)
+                val label = fragment.getString(R.string.subtitle_translate, Locale.forLanguageTag("fa").getDisplayLanguage(Locale.getDefault()))
                 runOnMainSync { invoke(fragment, "openPanel", field(fragment, "subtitlesPage")) }
                 await("Make Persian subtitles was not offered") { row(fragment, label) != null }
                 settle()
@@ -145,8 +147,30 @@ object TranslateChecks {
                 await("Player did not close") { activity?.isDestroyed != false }
 
                 check(firstBatchCalls.get() == 1) { "The completed batch was sent again after reopening playback" }
+
+                // The second line's, from its own page: in its language, under the Persian and not in its place.
+                fragment = open(language)
+                val spanish = Locale.forLanguageTag("es").getDisplayLanguage(Locale.getDefault())
+                val make = fragment.getString(R.string.subtitle_translate, spanish)
+                runOnMainSync { invoke(fragment, "openPanel", field(fragment, "secondPage")) }
+                await("Make Spanish subtitles was not offered") { row(fragment, make) != null }
+                settle()
+                capture("translate-second-offer-$language")
+                runOnMainSync { checkNotNull(row(fragment, make)).performClick() }
+                await("The second's translation has no confirmation") { row(fragment, start) != null }
+                runOnMainSync { checkNotNull(row(fragment, start)).performClick() }
+                val below = fragment.getString(R.string.subtitle_found, spanish, provider.id)
+                await("The Spanish was not added to the second line and checked") { row(fragment, below)?.isSelected == true && row(fragment, make) == null }
+                settle()
+                capture("translate-second-done-$language")
+                runOnMainSync {
+                    val all = made.listFiles().orEmpty().filter { it.name.startsWith("${provider.id}-") && it.extension == "srt" }.map { it.readText() }
+                    check(all.size == 2 && all.count { "\nLínea $CUES?\n" in it } == 1) { "Made ${all.map { it.take(80) }}" }
+                    activity?.finish()
+                }
+                await("Player did not close") { activity?.isDestroyed != false }
             }
-            result.putString("stream", "PASS: confirmation, cancellation, progress and refused-key feedback, completed batch reused after reopening playback, Persian SubRip selected\n")
+            result.putString("stream", "PASS: confirmation, cancellation, progress and refused-key feedback, completed batch reused after reopening playback, Persian SubRip selected, Spanish made for the second line\n")
         } catch (error: Throwable) {
             var page = ""
             runOnMainSync {
@@ -161,7 +185,7 @@ object TranslateChecks {
             await("Player did not close") { activity?.isDestroyed != false }
             runCatching { forget() }
             runOnMainSync {
-                prefs.edit().putString("subtitle", originalSubtitle).apply()
+                prefs.edit().putString("subtitle", originalSubtitle).putString("subtitle2", originalSecond).apply()
                 Settings.saveKey(Translator.GEMINI.id, originalKey)
                 Settings.translatorModel = originalModel
                 Translator.client = originalTranslator
@@ -193,8 +217,10 @@ object TranslateChecks {
         get() = field?.takeIf { !it.isDestroyed }
 
     /** The panel's row labelled [label]: the clickable parent of that text. */
-    private fun row(fragment: PlayerFragment, label: String): View? {
-        var view: View? = texts(fragment.view).firstOrNull { it.isShown && it.text.toString() == label } ?: return null
+    internal fun row(fragment: PlayerFragment, label: String) = row(fragment.view, label)
+
+    internal fun row(root: View?, label: String): View? {
+        var view: View? = texts(root).firstOrNull { it.isShown && it.text.toString() == label } ?: return null
         while (view != null && !view.isClickable) view = view.parent as? View
         return view
     }
@@ -209,7 +235,7 @@ object TranslateChecks {
     }
 
     /** The panel slides and cross-fades its pages: a screenshot waits for it to come to rest. */
-    private fun Instrumentation.settle() {
+    internal fun Instrumentation.settle() {
         waitForIdleSync()
         SystemClock.sleep(800)
     }
@@ -219,7 +245,7 @@ object TranslateChecks {
     private fun field(instance: Any, name: String): Any? =
         instance.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(instance)
 
-    private fun invoke(instance: Any, name: String, vararg args: Any?) =
+    internal fun invoke(instance: Any, name: String, vararg args: Any?) =
         instance.javaClass.declaredMethods.single { it.name == name && it.parameterCount == args.size }.apply { isAccessible = true }.invoke(instance, *args)
 
     private fun Instrumentation.await(message: String, condition: () -> Boolean) {
