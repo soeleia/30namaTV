@@ -49,7 +49,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 class TrailerActivity : TvActivity() {
     private lateinit var player: Player
     private lateinit var video: PlayerView
-    private lateinit var playPause: View
     private lateinit var loading: ProgressBar
     private lateinit var error: View
     private lateinit var retry: Button
@@ -70,20 +69,25 @@ class TrailerActivity : TvActivity() {
             .setSeekForwardIncrementMs(10_000)
             .build()
         video = (layoutInflater.inflate(R.layout.trailer_player, null) as PlayerView).apply {
-            player = this@TrailerActivity.player
             controllerShowTimeoutMs = 5_000
             controllerAutoShow = false
             // [loading] is the one ring: PlayerView's own turned under it, out of step with it.
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
             isFocusable = true
+            // Last: handed a video before controllerAutoShow was off, it opened its controls by itself
+            // (YouTube's is there from the start, Aparat's comes later), and the first press went to them.
+            player = this@TrailerActivity.player
         }
-        playPause = video.findViewById(androidx.media3.ui.R.id.exo_play_pause)
         // Above PlayerView's blank video surface, under its controls.
         (player as? YoutubePlayer)?.let { video.overlayFrameLayout?.addView(it.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)) }
         // The player's loading ring: 32dp, in 30nama's red. Mid-screen here, where no subtitle or
         // title ever sits, for the load and for any wait after it (onPlaybackStateChanged).
         val ring = (32 * resources.displayMetrics.density).toInt()
-        loading = ProgressBar(this).apply { indeterminateTintList = ContextCompat.getColorStateList(context, R.color.brand) }
+        loading = ProgressBar(this).apply {
+            indeterminateTintList = ContextCompat.getColorStateList(context, R.color.brand)
+            // One buffered ahead (preload) goes straight to playing: no change of state will say so.
+            if (player.playbackState == Player.STATE_READY) visibility = View.GONE
+        }
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(video, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -165,13 +169,8 @@ class TrailerActivity : TvActivity() {
             else -> return super.dispatchKeyEvent(event)
         }
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            val shown = video.isControllerFullyVisible
             action()
-            video.showController()
-            // media3 focuses play / pause only when its controls were gone. For 2 s after they fade
-            // out they are only invisible, the focus on the video itself, and fading back in from
-            // there Android hands it to their first button, back 10 s.
-            if (!shown) playPause.requestFocus()
+            video.showController() // the remote on play / pause, their first button (trailer_controls)
         }
         return true
     }
@@ -221,24 +220,28 @@ class TrailerActivity : TvActivity() {
         /** A YouTube trailer loaded ahead, paused, waiting for its [intent]; one at a time. */
         private var preloaded: YoutubePlayer? = null
 
+        /** Lets go of the trailer loaded ahead and its video decoder, of which a TV may have only one. */
+        fun unload() {
+            preloaded?.release()
+            preloaded = null
+        }
+
         /**
-         * Loads YouTube video [key] ahead while [page] is started: YouTube's page and player take
-         * seconds on a TV, so a press then only starts the video. Not with Data saver.
+         * Loads YouTube video [key] ahead while [page] is started, its first seconds included:
+         * YouTube's page, player and first frames take seconds on a TV, so a press then only starts
+         * the video. Not with Data saver.
          */
         fun preload(page: TvActivity, key: String) {
             if (Settings.saveData) return
             var mine: YoutubePlayer? = null
             page.lifecycle.addObserver(LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_START && preloaded?.key != key) {
-                    preloaded?.release()
+                    unload()
                     mine = YoutubePlayer(page, key).apply { prepare() }
                     preloaded = mine
                 }
                 // A page opened over this one has loaded its own by now, and the trailer took its.
-                if (event == Lifecycle.Event.ON_STOP && preloaded === mine) {
-                    preloaded?.release()
-                    preloaded = null
-                }
+                if (event == Lifecycle.Event.ON_STOP && preloaded === mine) unload()
             })
         }
     }
@@ -249,7 +252,7 @@ class TrailerActivity : TvActivity() {
  * they drive Aparat's: YouTube's IFrame API in a [view] with its own controls off. Its streams
  * can't be had otherwise without breaking YouTube's terms. Stop blanks the page (no loading or
  * sound in the background); prepare loads it again at the second it stopped. Prepared paused on
- * the title page (TrailerActivity.preload), it [moveTo]s the trailer's window ready to play.
+ * the title page (TrailerActivity.preload), it buffers and [moveTo]s the trailer's window ready to play.
  */
 @UnstableApi
 private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlayer(Looper.getMainLooper()) {
@@ -267,7 +270,10 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
     private var playWhenReady = false
     private var ready = false
     private var playing = false
+    /** Prepared paused: playing muted until its first frame, as YouTube fetches no video before a play. */
+    private var warming = false
     private var positionMs = 0L
+    private var bufferedMs = 0L
     private var reportedAt = 0L
     private var seekedAt = 0L
     private var durationMs = C.TIME_UNSET
@@ -286,6 +292,7 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
                 val at = positionMs + if (playing) SystemClock.elapsedRealtime() - reportedAt else 0
                 if (durationMs == C.TIME_UNSET) at else at.coerceAtMost(durationMs)
             })
+            .setContentBufferedPositionMs(PositionSupplier.getConstant(bufferedMs.coerceAtLeast(positionMs)))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -303,7 +310,7 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         this.playWhenReady = playWhenReady
-        if (ready) js(if (playWhenReady) "playVideo()" else "pauseVideo()")
+        if (ready && playWhenReady) begin() else if (ready && !warming) js("pauseVideo()")
         return Futures.immediateVoidFuture()
     }
 
@@ -321,10 +328,18 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
         return Futures.immediateVoidFuture()
     }
 
+    private fun begin() {
+        warming = false
+        js("unMute()")
+        js("playVideo()")
+    }
+
     /** No page, so nothing loads or sounds; the position stays for the next prepare. */
     private fun blank() {
         ready = false
         playing = false
+        warming = false
+        bufferedMs = 0
         state = Player.STATE_IDLE
         view.loadUrl("about:blank")
     }
@@ -348,13 +363,26 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
         fun ready() = main.post {
             if (state == Player.STATE_IDLE) return@post
             ready = true
-            if (playWhenReady) js("playVideo()")
+            if (playWhenReady) return@post begin()
+            warming = true
+            js("mute()")
+            js("playVideo()")
         }
 
-        /** YouTube's state (-1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued), where and how long. */
+        /** YouTube's state (-1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued), where, how long and how much of it has loaded. */
         @JavascriptInterface
-        fun state(youtube: Int, position: Double, duration: Double) = main.post {
+        fun state(youtube: Int, position: Double, duration: Double, loaded: Double) = main.post {
             if (state == Player.STATE_IDLE || !ready) return@post
+            if (warming) {
+                if (youtube != 1) return@post
+                // The first frame is in, and YouTube goes on buffering while paused: back to where it starts.
+                warming = false
+                js("pauseVideo()")
+                js("seekTo(${positionMs / 1000.0}, true)")
+                seekedAt = SystemClock.elapsedRealtime()
+                state = Player.STATE_READY
+                return@post invalidateState()
+            }
             state = when (youtube) {
                 0 -> Player.STATE_ENDED
                 3 -> Player.STATE_BUFFERING
@@ -362,6 +390,10 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
                 -1, 5 -> if (playWhenReady) Player.STATE_BUFFERING else Player.STATE_READY
                 else -> Player.STATE_READY
             }
+            // Out of frames with seconds of video in hand: this TV can't decode it that fast, whatever
+            // the connection. YouTube gives a frame half as wide 480p, and carries on.
+            if (youtube == 3 && playing && loaded * duration - position > 5 && SystemClock.elapsedRealtime() - seekedAt > 3_000)
+                view.evaluateJavascript("document.body.className = 'small'", null)
             playing = youtube == 1
             // The page answers from its last word from YouTube's frame, the time before a seek for a
             // moment after it: a second press would step on from there. ponytail: a fixed 1.5 s.
@@ -370,6 +402,7 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
                 reportedAt = SystemClock.elapsedRealtime()
             }
             if (duration > 0) durationMs = (duration * 1000).toLong()
+            bufferedMs = (loaded * duration * 1000).toLong()
             invalidateState()
         }
 
@@ -383,13 +416,17 @@ private class YoutubePlayer(context: Context, val key: String) : SimpleBasePlaye
         }
     }
 
+    // YouTube picks its quality by the size of its frame, not by what the TV's WebView can decode: the
+    // full screen meant 1080p on any TV. Two thirds of it, drawn at full size, is 720p.
     private fun page(origin: String, start: Long) = """<!doctype html>
         <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
-        <style>html, body, #p { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden }</style></head>
+        <style>html, body { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden }
+        #p { width: 66.667%; height: 66.667%; transform: scale(1.5); transform-origin: 0 0 }
+        .small #p { width: 33.333%; height: 33.333%; transform: scale(3) }</style></head>
         <body><div id="p"></div><script>
         if (!window.queueMicrotask) app.error(-2);
         var p;
-        function report() { if (p && p.getPlayerState) app.state(p.getPlayerState(), p.getCurrentTime(), p.getDuration()) }
+        function report() { if (p && p.getPlayerState) app.state(p.getPlayerState(), p.getCurrentTime(), p.getDuration(), p.getVideoLoadedFraction()) }
         function onYouTubeIframeAPIReady() {
             p = new YT.Player('p', {
                 videoId: '$key',

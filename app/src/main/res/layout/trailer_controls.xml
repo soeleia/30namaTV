@@ -4,7 +4,9 @@
      ends. Left to right in either language, as the bar fills (PlayerActivity's transport); the
      clock takes the app's digits from the locale. media3's control view finds each part by its
      exo_ id; the cluster is its "center controls", the one block it fades in and out, scrim and
-     all (dimens_trailer.xml keeps the bar from sliding on its own). -->
+     all (dimens_trailer.xml keeps the bar from sliding on its own). Play / pause comes first here,
+     between the two on screen: each time the block fades in, Android gives the remote to its first
+     button, which was back 10 s. -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
@@ -23,27 +25,28 @@
         android:paddingEnd="56dp"
         android:paddingBottom="36dp">
 
-        <LinearLayout
-            android:layout_width="wrap_content"
+        <RelativeLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:clipChildren="false"
-            android:orientation="horizontal">
-
-            <ImageButton
-                android:id="@id/exo_rew"
-                style="@style/Widget.App.Transport" />
+            android:clipChildren="false">
 
             <ImageButton
                 android:id="@id/exo_play_pause"
                 style="@style/Widget.App.Transport"
+                android:layout_centerHorizontal="true"
                 android:layout_marginStart="24dp"
                 android:layout_marginEnd="24dp" />
 
             <ImageButton
+                android:id="@id/exo_rew"
+                style="@style/Widget.App.Transport"
+                android:layout_toStartOf="@id/exo_play_pause" />
+
+            <ImageButton
                 android:id="@id/exo_ffwd"
-                style="@style/Widget.App.Transport" />
-        </LinearLayout>
+                style="@style/Widget.App.Transport"
+                android:layout_toEndOf="@id/exo_play_pause" />
+        </RelativeLayout>
 
         <!-- The knob shows only under the remote (white is focus). The bar is drawn inset by the
              knob's radius, so -8dp lines its ends up with the clock's. -->
