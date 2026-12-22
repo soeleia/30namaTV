@@ -187,6 +187,12 @@ class HomeFragment : BrowseSupportFragment() {
     }
     /** 30nama's promoted titles over the rows. It owns the billboard; the rows reach it through [PromoHero.follow]. */
     private var hero: PromoHero? = null
+    /**
+     * Its titles, kept for a hero still to come: home's answer can beat home's own view (one kept from
+     * the last run, or a quick server while the TV is busy opening the page). The rows waited for the
+     * view and the titles were lost, so home opened on the first poster under no hero.
+     */
+    private var promoted = emptyList<JSONObject>()
     /** A downloaded release, in the top end corner above the hero (UpdateNotice). */
     private var notice: UpdateNotice? = null
     private var loaded = false
@@ -390,6 +396,7 @@ class HomeFragment : BrowseSupportFragment() {
                 root.removeCallbacks(hint)
                 root.postDelayed(hint, REST)
             }
+            show(promoted)
         }
         // Back to the hero's button, or to the rows with no hero.
         notice = UpdateNotice(root, requireActivity(), viewLifecycleOwner) { jumpTo(TOP) }.apply { arrived = loaded }
@@ -690,7 +697,8 @@ class HomeFragment : BrowseSupportFragment() {
 
     private suspend fun showHome(home: JSONObject) {
         val context = requireContext()
-        hero?.show(home.optJSONObject("hero_header")?.optJSONArray("posts").objects())
+        promoted = home.optJSONObject("hero_header")?.optJSONArray("posts").objects()
+        hero?.show(promoted)
         val preferred = firstRow
         // Publish all four rows in one main-thread turn, with the first screen's captions ready.
         val catalogues = withContext(Dispatchers.Default) {

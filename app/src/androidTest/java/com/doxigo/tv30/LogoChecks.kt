@@ -156,6 +156,22 @@ object LogoChecks {
                 await("Down from the featured title did not open the rows") { dock.hasFocus() }
                 sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
                 await("Up from the first row did not restore the featured title") { main.findViewById<View>(R.id.promo_more).hasFocus() }
+
+                // Home's answer in before home has a view: the hero is there all the same, under the
+                // remote. It opened on the first poster with no hero, now and then, on CI.
+                val pages = (main as MainActivity).supportFragmentManager
+                lateinit var early: HomeFragment
+                runOnMainSync {
+                    early = HomeFragment()
+                    pages.beginTransaction().replace(R.id.browse_host, early).detach(early).commitNow() // made, with no view yet
+                }
+                await("Home without a view never got its rows") { (early.adapter?.size() ?: 0) > 0 }
+                runOnMainSync { pages.beginTransaction().attach(early).commitNow() }
+                await("Home whose answer beat its view did not open on the hero", detail = {
+                    "showing «${main.findViewById<TextView>(R.id.bb_title)?.text}», focus on ${main.currentFocus}"
+                }) {
+                    main.findViewById<TextView>(R.id.bb_title)?.text?.toString() == "Cyberpunk: Edgerunners" && main.findViewById<View>(R.id.promo_more).isFocused
+                }
                 runOnMainSync { main.finish() }
                 await("Home did not close") { main.isDestroyed }
                 activity = null
