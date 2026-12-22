@@ -91,6 +91,7 @@ import kotlin.math.roundToInt
 class PlayerActivity : TvActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TrailerActivity.unload() // the title page, still under this one, may hold the TV's one video decoder
         // Leanback fits the video surface to the film's shape; the letterbox bars around it are
         // the window, which must be true black there, not the app's ink.
         window.setBackgroundDrawableResource(android.R.color.black)

@@ -154,6 +154,18 @@ object TrailerChecks {
             val shownAt = SystemClock.elapsedRealtime()
             await("Trailer controls did not hide after inactivity") { !video.isControllerFullyVisible }
             check(SystemClock.elapsedRealtime() - shownAt >= 4_000) { "Trailer controls hid before the configured timeout" }
+            // Brought back while they fade out, in the 2 s after, and once gone: always on play / pause.
+            for ((key, wait) in listOf(KeyEvent.KEYCODE_DPAD_CENTER to 0L, KeyEvent.KEYCODE_DPAD_DOWN to 0L, KeyEvent.KEYCODE_DPAD_UP to 1_000L, KeyEvent.KEYCODE_DPAD_DOWN to 3_500L)) {
+                SystemClock.sleep(wait)
+                press(key)
+                await("Trailer controls did not come back") { video.isControllerFullyVisible }
+                runOnMainSync {
+                    val focus = host.currentFocus
+                    check(focus?.id == androidx.media3.ui.R.id.exo_play_pause) { "Key $key ${wait}ms after the controls hid focused ${focus?.let { runCatching { host.resources.getResourceEntryName(it.id) }.getOrNull() ?: it.javaClass.simpleName }}" }
+                    player.play()
+                }
+                await("Trailer controls did not hide again") { !video.isControllerFullyVisible }
+            }
 
             foreground = startActivitySync(Intent(targetContext, SettingsActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SettingsActivity
@@ -187,7 +199,8 @@ object TrailerChecks {
                 TrailerActivity.preload(page, "Way9Dexny3w")
                 ahead = checkNotNull(preloaded()) { "Preload held no player" }
             }
-            val readyAhead = runCatching { await("", 20_000) { field(ahead!!, "ready") == true } }.isSuccess
+            // Not just YouTube's page: the video's first frame. How much it holds, YouTube may not say while paused.
+            val readyAhead = runCatching { await("", 20_000) { field(ahead!!, "state") == Player.STATE_READY } }.isSuccess
             activity = startActivitySync(TrailerActivity.intent(targetContext, "Way9Dexny3w", youtube = true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as TrailerActivity
             runOnMainSync { check(field(activity!!, "player") === ahead && preloaded() == null) { "The trailer did not take the preloaded page" } }
@@ -215,7 +228,7 @@ object TrailerChecks {
             }
             await("The note did not fade in") { (field(host, "error") as View).alpha == 1f }
             capture("trailer-error")
-            result.putString("stream", "PASS: ${if (publicPlayed) "real Animals HLS" else "public network unavailable, silence fixture"}; held metadata pause, forward resume, paused rewind, five-second controls, background/return, YouTube preload hand-off (page ready ahead: $readyAhead), invalid UID retry\n")
+            result.putString("stream", "PASS: ${if (publicPlayed) "real Animals HLS" else "public network unavailable, silence fixture"}; held metadata pause, forward resume, paused rewind, five-second controls, background/return, focus on play / pause each time the controls return, YouTube preload hand-off (video buffered ahead: $readyAhead), invalid UID retry\n")
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
             resultCode = Activity.RESULT_CANCELED
