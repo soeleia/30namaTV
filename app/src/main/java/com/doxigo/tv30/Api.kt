@@ -60,7 +60,7 @@ object Api {
         private set
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
-    private val discovery = Mutex()
+    private val discovery = Discovery()
 
     /** For fire-and-forget calls that must outlive the screen that made them (progress reports). */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -71,7 +71,6 @@ object Api {
     private lateinit var secrets: SecretStore
     @Volatile var accountId: String? = null
         private set
-    private var lastDiscovery = 0L
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -357,21 +356,21 @@ object Api {
 
     /**
      * Endpoint discovery, as the official app does it at startup: keep the saved host if it
-     * answers `test`, otherwise race the trusted regional hosts and keep the winner.
+     * answers `test`, otherwise race the trusted regional hosts and keep the winner. A page waits
+     * on this, often on its Retry, so it races them however recently a call last did.
      */
     suspend fun initialize(): Boolean {
-        ping(endpoint)?.let { return seen(it) }
-        return rediscover(endpoint)
+        val host = endpoint
+        ping(host)?.let { return seen(it) }
+        return rediscover(host, force = true)
     }
 
-    private suspend fun rediscover(failedHost: String): Boolean = discovery.withLock {
-        if (endpoint != failedHost) return true // someone else already moved us
-        if (System.currentTimeMillis() - lastDiscovery < 30_000) return false
-        lastDiscovery = System.currentTimeMillis()
-        val (best, answer) = firstOf(HOSTS) { host -> ping(host)?.let { host to it } } ?: return false
-        endpoint = best
-        seen(answer)
-    }
+    private suspend fun rediscover(failedHost: String, force: Boolean = false): Boolean =
+        discovery.find(force, moved = { endpoint != failedHost }) {
+            val (best, answer) = firstOf(HOSTS) { host -> ping(host)?.let { host to it } } ?: return@find false
+            endpoint = best
+            seen(answer)
+        }
 
     /**
      * The country 30nama's API sees this device from ("IR"), by its endpoint's last `test`; null
@@ -523,12 +522,17 @@ object Library {
     private val lock = Mutex()
     var ready = false
         private set
+
+    // The two calls to 30nama, which LibraryTest answers itself.
+    internal var myLists: suspend () -> JSONObject = { Api.myLists() }
+    internal var toggle: suspend (group: String, id: Int) -> Unit = { group, id -> Api.toggleList(group, id) }
+
     suspend fun ensureLoaded() = lock.withLock { if (!ready) fetch() }
 
     suspend fun load() = lock.withLock { fetch() }
 
     private suspend fun fetch() {
-        val lists = Api.myLists()
+        val lists = myLists()
         for (group in GROUPS) {
             val posts = lists.optJSONObject(group)?.optJSONArray("post")
             ids[group] = (0 until (posts?.length() ?: 0)).mapTo(HashSet()) { posts!!.optInt(it) }
@@ -536,36 +540,87 @@ object Library {
         ready = true
     }
 
+    /** What the server is known to hold. */
     fun has(group: String, id: Int) = ids[group]?.contains(id) == true
 
+    /** A press 30nama has not answered yet. Compared by identity: one press can overlap another on the same toggle. */
+    private class Press(val group: String, val id: Int, val wanted: Boolean)
+    private val pending = mutableListOf<Press>()
+
+    /** What a toggle draws: the state its latest unanswered press wants, so the press shows at once, or else what the server holds. */
+    fun shows(group: String, id: Int) = pending.lastOrNull { it.group == group && it.id == id }?.wanted ?: has(group, id)
+
     /**
-     * Toggles the server has taken, so home refetches its My List row only after one. Counted once
-     * the server answers: a row fetched before then would come back without the change.
+     * Toggles the server has taken, and changes made on another device that a press came upon, so
+     * home refetches its My List row only after one. Counted once the server answers: a row
+     * fetched before then would come back without the change.
      */
     private val changesFlow = MutableStateFlow(0)
     val revision = changesFlow.asStateFlow()
     val changes get() = revision.value
 
-    suspend fun setMembership(group: String, id: Int, desired: Boolean) = lock.withLock {
-        if (!ready) fetch()
-        if (has(group, id) == desired) return@withLock
+    /** Puts [id] in [group] or takes it out. [shows] says [desired] before this first suspends, and until it returns or throws. */
+    suspend fun setMembership(group: String, id: Int, desired: Boolean) {
+        val press = Press(group, id, desired)
+        pending += press
         try {
-            Api.toggleList(group, id)
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            // A lost reply can still mean the server applied its toggle. Never replay it.
-            ready = false
-            runCatching { fetch() }.onSuccess { changesFlow.value++ }
-            throw e
+            lock.withLock {
+                // 30nama can only toggle, so the lists are asked for first: a title added on the
+                // phone since they were last loaded would be removed by the press that adds it.
+                val known = has(group, id)
+                fetch()
+                if (has(group, id) == desired) {
+                    if (known != desired) changesFlow.value++
+                    return
+                }
+                try {
+                    toggle(group, id)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    // A lost reply can still mean the server applied its toggle. Never replay it.
+                    ready = false
+                    runCatching { fetch() }.onSuccess { changesFlow.value++ }
+                    throw e
+                }
+                val set = ids.getOrPut(group) { HashSet() }
+                if (desired) set.add(id) else set.remove(id)
+                changesFlow.value++
+            }
+        } finally {
+            pending -= press
         }
-        val set = ids.getOrPut(group) { HashSet() }
-        if (desired) set.add(id) else set.remove(id)
-        changesFlow.value++
     }
 
     fun clear() {
         ids.clear()
+        pending.clear()
         ready = false
+    }
+}
+
+/**
+ * When to search for a host that answers. Calls that fail together share one search, and what it
+ * found stands for 30 s, so a host that is down is not raced for by every call that meets it. The
+ * time runs from the search's end, and one cancelled half-way (its page was left) leaves no answer.
+ */
+internal class Discovery(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+    /** What the last search to finish came to. */
+    private class Outcome(val found: Boolean, val at: Long)
+    private val lock = Mutex()
+    @Volatile private var last: Outcome? = null
+
+    /**
+     * Whether the call that failed is worth sending again: [moved] says another caller has already
+     * changed host, and [search] looks for one. With [force] only a search that finished while this
+     * caller waited for its turn is shared, never an earlier one.
+     */
+    suspend fun find(force: Boolean, moved: () -> Boolean, search: suspend () -> Boolean): Boolean {
+        val before = last
+        return lock.withLock {
+            if (moved()) return true
+            last?.let { if (it !== before || !force && now() - it.at < 30_000) return it.found }
+            search().also { last = Outcome(it, now()) }
+        }
     }
 }
 

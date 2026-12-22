@@ -27,29 +27,49 @@ internal class SecretStore(private val prefs: SharedPreferences) {
         }.getOrNull()
     }
 
+    /**
+     * Seals [value] under [name] and drops the plain [legacy] one; false when the Keystore cannot. A
+     * key that fails twice is replaced, or no sign-in would ever work again on that TV. Whatever else
+     * it sealed goes with it ([read] says null), so a first failure, which may pass, only tries again.
+     */
     @Synchronized
-    fun save(name: String, value: String?, legacy: String = name): Boolean {
+    fun save(name: String, value: String?, legacy: String = name): Boolean = save(name, value, legacy, replaceKey = true)
+
+    private fun save(name: String, value: String?, legacy: String, replaceKey: Boolean): Boolean {
         val edit = prefs.edit().remove(legacy)
         if (value.isNullOrEmpty()) {
             cache.remove(name)
             edit.remove("sealed.$name").apply()
             return true
         }
-        val sealed = runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
-            cipher.updateAAD(name.toByteArray())
-            Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
-        }.getOrNull() ?: return false
+        // The stores share one key, so the second try holds the key's lock: if another store has just
+        // replaced it, this one uses the new key rather than throw away what was sealed with it.
+        val sealed = seal(name, value) ?: synchronized(Companion) {
+            seal(name, value) ?: if (replaceKey) {
+                deleteKey()
+                seal(name, value)
+            } else null
+        } ?: return false
         edit.putString("sealed.$name", sealed).apply()
         cache[name] = value
         return true
     }
 
+    private fun seal(name: String, value: String): String? = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(name.toByteArray())
+        Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
+    }.getOrNull()
+
+    /**
+     * Seals a value an older build kept plain. This runs as the app starts, when the Keystore may only
+     * be late, so it never replaces the key: a value it cannot seal stays plain until the next start.
+     */
     @Synchronized
     fun migrate(legacy: String, name: String = legacy) {
         val previous = prefs.getString(legacy, null) ?: return
-        save(name, previous, legacy)
+        save(name, previous, legacy, replaceKey = false)
     }
 
     @Synchronized
@@ -70,6 +90,11 @@ internal class SecretStore(private val prefs: SharedPreferences) {
                 init(spec)
                 generateKey()
             }
+        }
+
+        /** Makes room for the new key [key] then makes. A Keystore that fails here too fails the save that follows. */
+        fun deleteKey() {
+            runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS) }
         }
     }
 }

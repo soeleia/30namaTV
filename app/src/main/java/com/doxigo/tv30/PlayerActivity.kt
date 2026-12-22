@@ -157,6 +157,11 @@ class PlayerFragment : VideoSupportFragment() {
     private var stream: JSONObject? = null
     private var files: List<JSONObject> = emptyList()
     private var file: JSONObject? = null
+    /**
+     * What was playing when the system took the process, from [onSaveInstanceState]: the file's id
+     * and the second it stood at, or neither for a film at its end. Null for a player just opened.
+     */
+    private var restored: Bundle? = null
     private var qualities: List<JSONObject> = emptyList()
     private var quality = 0
     /** Quality and audio picked in the panel: they hold for this viewing, episodes included, over Settings' defaults. */
@@ -184,6 +189,7 @@ class PlayerFragment : VideoSupportFragment() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restored = savedInstanceState?.getBundle(PLAYING)
         val context = requireContext()
         Settings.init(context) // a player restored after process death never passed through home
         player = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
@@ -224,6 +230,7 @@ class PlayerFragment : VideoSupportFragment() {
                 starve()
                 if (state == Player.STATE_READY) {
                     played = true
+                    ended = false // played again since, whatever stops it now
                     hideNote() // playing again, however it came back
                 }
                 if (state != Player.STATE_ENDED) return
@@ -403,7 +410,7 @@ class PlayerFragment : VideoSupportFragment() {
     override fun onStop() {
         super.onStop()
         session.onScreen = false
-        ended = player.playbackState == Player.STATE_ENDED
+        ended = atEnd
         downloads.stop()
         player.stop()
         preview.close()
@@ -422,8 +429,31 @@ class PlayerFragment : VideoSupportFragment() {
         if (file != null && !ended && player.mediaItemCount > 0 && player.playbackState == Player.STATE_IDLE) player.prepare()
     }
 
-    /** The film had ended when the screen went (onStop). */
+    /** The film had ended when the screen went (onStop), and has not played since. */
     private var ended = false
+    /** At its end now: ended on screen, or stopped there since, which leaves the player idle. */
+    private val atEnd get() = player.playbackState == Player.STATE_ENDED || ended && player.playbackState == Player.STATE_IDLE
+
+    /**
+     * A TV short of memory takes the process while the player is behind another app, and the Intent it
+     * is made again from still names the episode first picked, however far autoplay has gone since:
+     * [load] then started that one over, and [report] put it over the title's resume point. So what
+     * plays goes along. A film at its end goes without its file, and [load] goes on from the resume
+     * point as Play does. Taken again before it has loaded, the player hands on what it was given.
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val playing = file?.let { f ->
+            Bundle().apply {
+                if (!atEnd) {
+                    putString("file", f.str("info", "file_id"))
+                    // Before onStop or, from Android 9, after it: stop() keeps the position.
+                    putLong("seconds", player.currentPosition / 1000)
+                }
+            }
+        }
+        outState.putBundle(PLAYING, playing ?: restored)
+    }
 
     override fun onDestroy() {
         super.onDestroy()
@@ -518,7 +548,9 @@ class PlayerFragment : VideoSupportFragment() {
         files = stream.optJSONArray("hls").objects()
         if (files.size > 1) player.setPlaybackSpeed(prefs.getFloat("speed.$postId", Settings.speed))
         val resume = stream.optJSONObject("continue_watching")
-        val chosen = args.getStringExtra("file")
+        // What was playing when the process went, else the episode tile that opened this; null for neither.
+        val restored = restored
+        val chosen = if (restored != null) restored.getString("file") else args.getStringExtra("file")
         // The server's point or where this TV left the title, whichever is further on (Watched).
         val point = Watched.resumePoint(context, postId, files, resume)
         val start = chosen?.let { id -> files.firstOrNull { it.str("info", "file_id") == id } } ?: files.getOrNull(point?.first ?: 0) ?: run {
@@ -526,7 +558,12 @@ class PlayerFragment : VideoSupportFragment() {
             requireActivity().finish()
             return
         }
-        val saved = files.indexOf(start) to if (point?.first == files.indexOf(start)) point.second else 0L
+        val saved = files.indexOf(start) to when {
+            // Its own second, not the point's: private viewing keeps none, and the server's may be further on.
+            restored != null && chosen != null && start.str("info", "file_id") == chosen -> restored.getLong("seconds")
+            point?.first == files.indexOf(start) -> point.second
+            else -> 0L
+        }
         // Saved in the credits, Play goes on to what comes next not yet seen (UpNext.kt, Watched), as
         // the title page's Play says; an episode tile means exactly that episode, credits and all.
         Watched.seed(context, files, resume)
@@ -2085,6 +2122,8 @@ class PlayerFragment : VideoSupportFragment() {
     }
 
     private companion object {
+        /** What was playing, in the saved state ([onSaveInstanceState]): the app's name keeps it clear of Leanback's keys. */
+        const val PLAYING = "tv30.playing"
         /** A made Persian subtitle's [Subtitles.Found.ref]: one per file. */
         const val TRANSLATED = "translated"
         const val REST = 0
