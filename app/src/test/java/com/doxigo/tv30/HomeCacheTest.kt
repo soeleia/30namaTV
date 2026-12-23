@@ -35,6 +35,13 @@ class HomeCacheTest {
     }
 
     @Test
+    fun aCatalogueIsKeptByItsPlainNameAndOrder() {
+        assertEquals("archive-sci-fi-relevant", HomeCache.archive("sci-fi", "relevant"))
+        assertNotEquals(HomeCache.archive("movies", "relevant"), HomeCache.archive("movies", "year"))
+        for (slug in listOf("", "../home", "a/b", "movies,series", "a.b")) assertNull(slug, HomeCache.archive(slug, "relevant"))
+    }
+
+    @Test
     fun brokenFilesAreMisses() {
         val dir = folder.newFolder("home")
         val key = HomeCache.key(false, null, "en")!!

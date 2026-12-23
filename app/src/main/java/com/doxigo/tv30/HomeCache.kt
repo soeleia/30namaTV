@@ -6,13 +6,22 @@ import java.io.File
  * What home was last drawn from (home_stream, the menu, Continue Watching and My List), kept in
  * filesDir so the next launch draws home at once while the fresh answers are on their way
  * (HomeFragment.load). Each answer is a file whose first line says whose home it is and in which
- * language; anything else there, or no file at all, is a miss.
+ * language; anything else there, or no file at all, is a miss. Each catalogue's first page is kept
+ * here too ([archive], GridFragment.archive), and goes with the rest at sign-out (forgetSession).
  */
 object HomeCache {
     const val HOME = "home"
     const val MENU = "menu"
     const val WATCHING = "continue"
     const val WATCHLIST = "watchlist"
+
+    /**
+     * The first page of [slug]'s titles in [order]. Null for a slug that is no plain name: it comes
+     * from the server, and names a file here.
+     */
+    // ponytail: never trimmed, about 60 KB for each catalogue and order ever opened; drop the oldest if 30nama's few dozen genres grow into hundreds.
+    fun archive(slug: String, order: String): String? =
+        "archive-$slug-$order".takeIf { slug.isNotEmpty() && slug.all { c -> c.isLetterOrDigit() || c == '-' } }
 
     /** Raised when what a file holds changes shape, so an older build's files read as misses. */
     private const val FORMAT = 1
@@ -32,6 +41,7 @@ object HomeCache {
     }.getOrNull()
 
     /** Whole or not at all: a write cut short (the TV switched off) leaves the last whole one in place. */
+    @Synchronized // two visits to one catalogue can both be writing its page
     fun write(dir: File, key: String, part: String, json: String) {
         runCatching {
             dir.mkdirs()

@@ -17,16 +17,18 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.PresenterSelector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
  * Paging: list endpoints answer {posts, page, pages}, 24 posts a page. The next page loads while
- * focus is within [AHEAD] items of the end, and a page that lands with focus still that close
- * chains the one after, so a held D-pad keeps finding rows instead of stalling at the last one.
+ * focus is within [AHEAD] items of the end, and the one after it beside it when focus is that close
+ * to where the first will end, so a held D-pad keeps finding rows instead of stalling at the last one.
  * With a [skeleton], placeholder posters stand in from [reset] until the first page lands.
  */
 class Pager(
@@ -49,6 +51,12 @@ class Pager(
     /** The focused item's index; -1 until the user reaches the list, so an unvisited one stops at a page. */
     private var focus = -1
     private val seen = HashSet<Int>()
+
+    private class Ask(val page: Int, val answer: Deferred<Result<JSONObject>>)
+    /** Pages asked for and not in the adapter yet, in order: each lands only after the one before it. */
+    private val asked = ArrayDeque<Ask>()
+    /** Titles on the last page that landed: what a page still on its way will bring. */
+    private var perPage = 0
     /** The adapter holds the skeleton, not cards. */
     private var skeletal = false
     /** Real cards in the adapter: none while the skeleton stands in. */
@@ -69,13 +77,14 @@ class Pager(
         cancel()
         page = 0; pages = 1; loading = false; focus = -1; seen.clear(); adapter.clear()
         skeleton?.let { adapter.addAll(0, List(it.count) { _ -> it }); skeletal = true }
-        loadMore()
+        loadIfNear()
     }
 
     fun cancel() {
         generation++
         pending?.cancel()
         pending = null
+        drop()
         loading = false
     }
 
@@ -97,20 +106,34 @@ class Pager(
         if (count == 0 && !more) onEmpty() else loadIfNear()
     }
 
-    // An empty list has nothing to focus, so it keeps going until a page brings something or pages run out.
-    private fun loadIfNear() {
-        if (count == 0 || focus >= 0 && focus >= count - AHEAD) loadMore()
+    private fun drop() {
+        asked.forEach { it.answer.cancel() }
+        asked.clear()
     }
 
-    // ponytail: one page in flight, so a held D-pad that outruns the runway waits a round trip per
-    // page; fetch two at once (appending in order) if that still stalls on the TV.
-    private fun loadMore() {
-        if (loading || page >= pages) return
+    /**
+     * Asks for the pages focus is near the end of, those on their way counted as landed: the pages
+     * one at a time would come to, without waiting for each in turn. An empty list has nothing to
+     * focus, so it keeps going, page by page, until one brings something or pages run out.
+     */
+    private fun loadIfNear() {
+        while (asked.size < TOGETHER) {
+            val next = (asked.lastOrNull()?.page ?: page) + 1
+            val near = focus >= 0 && focus >= count + asked.size * perPage - AHEAD
+            if (next > pages || !near && (count > 0 || asked.isNotEmpty())) break
+            // Leanback selects during layout; cached pages must publish on a later main-loop turn.
+            asked += Ask(next, scope.async(Dispatchers.Main) { runCatching { fetch(next) } })
+        }
+        land()
+    }
+
+    private fun land() {
+        if (loading) return
+        val ask = asked.firstOrNull() ?: return
         loading = true
         val mine = generation
-        // Leanback selects during layout; cached pages must publish on a later main-loop turn.
         pending = scope.launch(Dispatchers.Main) {
-            val result = runCatching { fetch(page + 1) }
+            val result = ask.answer.await()
             if (mine != generation) return@launch // reset (new sort, new query) while this page was in flight
             result.onSuccess { r ->
                 // Pages overlap when the list changes underneath; the official app dedupes too.
@@ -119,7 +142,9 @@ class Pager(
                 // landing mid-scroll doesn't cost frames.
                 val cards = withContext(Dispatchers.Default) { fresh.map(toCard).apply { prepareCaptions() } }
                 if (mine != generation) return@launch
-                page = r.optInt("page", page + 1)
+                asked.removeFirst()
+                perPage = r.optJSONArray("posts")?.length() ?: 0
+                page = r.optInt("page", ask.page)
                 pages = r.optInt("pages", page)
                 fresh.mapTo(seen) { it.titleId }
                 if (cards.isNotEmpty()) {
@@ -130,6 +155,7 @@ class Pager(
                 }
             }
             loading = false
+            if (result.isFailure) drop() // the next move asks from this page on
             // A skeleton that never resolves would be a lie: it goes with an error or the last page.
             if (result.isFailure || page >= pages) unskeleton()
             result.onFailure { if (it is CancellationException) throw it else onError(it) }
@@ -146,6 +172,12 @@ class Pager(
     private companion object {
         /** Six rows of the 6-column grid, a page and a half: runway for a page's round trip over a VPN. */
         const val AHEAD = 36
+        /**
+         * 30nama puts pages together side by side, so two take what one does (2026-12-23). Not three:
+         * with the kept page's refresh (GridFragment.archive) they would fill Api's four slots, and a
+         * title opened meanwhile would wait seconds for its turn.
+         */
+        const val TOGETHER = 2
     }
 }
 

@@ -1015,7 +1015,7 @@ class HomeFragment : BrowseSupportFragment() {
         /** Said once, in the "home" preferences: OK held on a Continue Watching poster takes it off the row ([hint]). */
         private const val HELD_OK = "held_ok_said"
         /** Home's answers for the next launch: a folder in filesDir (HomeCache), written one at a time so the last fetched lands last. */
-        private const val KEPT = "home"
+        internal const val KEPT = "home"
         private val keeping = Dispatchers.IO.limitedParallelism(1)
 
         /** Cards are rebuilt on every load; one showing the same title the same way is the same card. */

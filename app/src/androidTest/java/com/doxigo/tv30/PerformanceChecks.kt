@@ -49,6 +49,7 @@ class PerformanceChecks : Instrumentation() {
      * commit on each file waits for every write before it.
      */
     override fun finish(resultCode: Int, results: Bundle?) {
+        targetContext.filesDir.resolve("home").deleteRecursively() // no fixture stays behind as a kept page
         File(targetContext.applicationInfo.dataDir, "shared_prefs").list().orEmpty().forEach {
             targetContext.getSharedPreferences(it.removeSuffix(".xml"), Context.MODE_PRIVATE).edit().commit()
         }
@@ -58,6 +59,7 @@ class PerformanceChecks : Instrumentation() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onStart() {
         waitForIdleSync()
+        targetContext.filesDir.resolve("home").deleteRecursively() // nor does a kept page answer for a fixture
         if (requestedCheck in setOf("controls", "title", "subtitles", "secondsubtitle", "translate", "skip", "playback", "watched", "cards")) {
             PlayerActivity.testMediaSource = {
                 androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
@@ -103,11 +105,12 @@ class PerformanceChecks : Instrumentation() {
             runBlocking {
                 pagerCancelsReplacedRequests()
                 listRemovalWhilePaging()
+                pagesTogetherLandInOrder()
                 homeDoesNotWaitForExtras(signedIn = false)
                 homeDoesNotWaitForExtras(signedIn = true)
             }
             brokenKeyIsReplaced()
-            result.putString("stream", "PASS: pager reset/cancel, list removal while paging, guest and signed-in startup with blocked extras, late row order, broken storage key replaced\n")
+            result.putString("stream", "PASS: pager reset/cancel, list removal while paging, two pages at once landing in order, guest and signed-in startup with blocked extras, late row order, broken storage key replaced\n")
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
@@ -175,6 +178,52 @@ class PerformanceChecks : Instrumentation() {
             check((0 until items.size()).map { (items[it] as Card).title } == listOf("2", "3", "4", "5"))
             pager.removeFromList(setOf(2, 3, 4, 5))
             check(empty && items.size() == 0)
+        }
+    }
+
+    /** At the end of a page: two pages at once, never three; the second waits for the first, and a failure asks for both again. */
+    private suspend fun pagesTogetherLandInOrder() = withContext(Dispatchers.Main) {
+        withTimeout(10_000) {
+            val items = ArrayObjectAdapter()
+            val calls = mutableListOf<Int>()
+            val answers = List(8) { CompletableDeferred<Boolean>() } // by call: whether it succeeds
+            var errors = 0
+            val pager = Pager(this, items, { Card(it.titleId.toString(), source = it) {} }, onError = { errors++ }) { page ->
+                val call = calls.size.also { calls += page }
+                if (!answers[call].await()) throw java.io.IOException("Fixture")
+                val posts = (1..24).joinToString(",") { """{"id":${(page - 1) * 24 + it}}""" }
+                org.json.JSONObject("""{"page":$page,"pages":6,"posts":[$posts]}""")
+            }
+            suspend fun until(what: String, condition: () -> Boolean) {
+                repeat(200) { if (condition()) return; delay(10) }
+                error("$what: calls=$calls cards=${items.size()} errors=$errors")
+            }
+            pager.reset()
+            until("First page not asked for") { calls == listOf(1) }
+            answers[0].complete(true)
+            until("First page did not land") { items.size() == 24 }
+            check(calls == listOf(1)) { "An unvisited grid went past its first page: $calls" }
+            pager.onSelected(items[0])
+            delay(100)
+            check(calls == listOf(1, 2)) { "At the top only the next page is near: $calls" }
+            pager.onSelected(items[23])
+            delay(100)
+            check(calls == listOf(1, 2, 3)) { "At the end two pages load together, not three: $calls" }
+            answers[2].complete(true) // page 3 before page 2
+            delay(100)
+            check(items.size() == 24) { "Page 3 landed before page 2" }
+            answers[1].complete(true)
+            until("Pages 2 and 3 did not land") { items.size() == 72 }
+            check((0 until 72).all { (items[it] as Card).title == "${it + 1}" }) { "Pages landed out of order" }
+            pager.onSelected(items[71])
+            until("Pages 4 and 5 not asked for") { calls == listOf(1, 2, 3, 4, 5) }
+            answers[4].complete(true)
+            answers[3].complete(false)
+            until("The failed page was not reported once") { errors == 1 }
+            check(items.size() == 72) { "Page 5 landed without page 4" }
+            pager.onSelected(items[71])
+            until("The failed page was not asked for again") { calls == listOf(1, 2, 3, 4, 5, 4, 5) }
+            pager.cancel()
         }
     }
 

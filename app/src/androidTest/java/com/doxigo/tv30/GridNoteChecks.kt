@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit
  * fails, or whose plain archive comes back empty, says so in the grid's place with why and Retry on
  * the remote; OK there brings the skeleton back with the remote waiting on the grid, and once
  * 30nama answers, the posters with the remote on the first. Persian fails, English comes back empty.
+ * Opened again, the catalogue shows those posters while 30nama has yet to answer, and the time after
+ * that what it answered then.
  */
 object GridNoteChecks {
     @Volatile private var answer = "fail"
@@ -51,6 +53,10 @@ object GridNoteChecks {
             reply(200, when (request.url.pathSegments.last()) {
                 "archive" -> when (answer) {
                     "fail" -> """{"success":false,"msg":"internal error"}"""
+                    "newer" -> {
+                        hold.await(10, TimeUnit.SECONDS)
+                        """{"success":true,"result":{"posts":[$posts],"page":1,"pages":1}}""".replace("Grid Note", "Newer Note")
+                    }
                     "empty" -> """{"success":true,"result":{"posts":[],"page":1,"pages":1}}"""
                     else -> {
                         hold.await(10, TimeUnit.SECONDS)
@@ -108,8 +114,30 @@ object GridNoteChecks {
                 runOnMainSync { host.finish() }
                 await("Grid did not close") { host.isDestroyed }
                 activity = null
+                // The next visits: the page kept from the last one, before 30nama has answered.
+                answer = "newer"
+                for (kept in listOf("Grid Note 1", "Newer Note 1")) {
+                    hold = CountDownLatch(1)
+                    val again = startActivitySync(GridActivity.archive(targetContext, "drama", "Drama").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as GridActivity
+                    activity = again
+                    var first: String? = null
+                    await({ "The kept page did not come first ($language): «$first» for «$kept»" }) {
+                        val cards = (again.supportFragmentManager.findFragmentById(R.id.browse_host) as GridFragment).adapter!!
+                        first = (cards.takeIf { it.size() > 0 }?.get(0) as? Card)?.title
+                        first == kept && cards.size() == 8
+                    }
+                    check(hold.count == 1L) { "30nama answered before the kept page was checked" }
+                    val file = targetContext.filesDir.resolve("home/archive-drama-relevant.json")
+                    val before = file.lastModified()
+                    SystemClock.sleep(1_100) // past the file clock's second
+                    hold.countDown()
+                    await("The fresh page was not kept for the next visit ($language)") { file.lastModified() > before && "Newer Note 1" in file.readText() }
+                    runOnMainSync { again.finish() }
+                    await("Grid did not close") { again.isDestroyed }
+                    activity = null
+                }
             }
-            result.putString("stream", "PASS: a failed (Persian) or empty (English) first page notes the grid's place with why and Retry on the remote; OK brings the skeleton back, then the posters with the remote on the first\n")
+            result.putString("stream", "PASS: a failed (Persian) or empty (English) first page notes the grid's place with why and Retry on the remote; OK brings the skeleton back, then the posters with the remote on the first; the next visit shows them before 30nama answers, and the one after what it answered\n")
         } catch (error: Throwable) {
             code = Activity.RESULT_CANCELED
             result.putString("stream", error.stackTraceToString())

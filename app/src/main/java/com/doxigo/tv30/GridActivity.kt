@@ -24,7 +24,9 @@ import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -137,7 +139,7 @@ class GridFragment : VerticalGridSupportFragment() {
             when {
                 group != null -> Api.userList(group, page, order)
                 type != null && !filter.isEmpty -> Api.advancedSearch(filter.parameters(type), page, order)
-                else -> Api.archive(slug.orEmpty(), page, order)
+                else -> archive(slug.orEmpty(), page, order)
             }
         }
         setOnItemViewSelectedListener(OnItemViewSelectedListener { _, item, _, _ -> pager.onSelected(item) })
@@ -150,6 +152,31 @@ class GridFragment : VerticalGridSupportFragment() {
             choices = runCatching { FilterChoices.load() }.getOrNull() ?: return@launch
             showFilters(reveal = true)
         }
+    }
+
+    /**
+     * An archive's page. The first comes from this TV's last visit when there is one, at once, and
+     * the fresh one is fetched behind it for the next: 30nama takes about five seconds to put
+     * together a page nobody has asked for lately (2026-12-23), and every visit waited for it.
+     */
+    private suspend fun archive(slug: String, page: Int, order: String): JSONObject {
+        fun key() = HomeCache.key(Api.loggedIn, Api.accountId, Api.language)
+        val key = key()
+        val part = HomeCache.archive(slug, order)
+        if (page > 1 || key == null || part == null) return Api.archive(slug, page, order)
+        val dir = requireContext().filesDir.resolve(HomeFragment.KEPT)
+        suspend fun fresh(background: Boolean) = Api.archive(slug, page, order, background).also {
+            // Never an empty one: Retry would be handed it back. Nor one asked for by an account since signed out.
+            if ((it.optJSONArray("posts")?.length() ?: 0) > 0 && key == key()) withContext(Dispatchers.IO) {
+                HomeCache.write(dir, key, part, it.toString())
+            }
+        }
+        val kept = withContext(Dispatchers.IO) {
+            HomeCache.read(dir, key, part)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        } ?: return fresh(background = false)
+        // Outlives the page: one left within those seconds still has its titles for the next visit.
+        Api.scope.launch { runCatching { fresh(background = true) } }
+        return kept
     }
 
     private fun observeList(group: String) {
