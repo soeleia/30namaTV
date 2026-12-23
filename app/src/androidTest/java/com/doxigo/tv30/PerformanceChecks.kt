@@ -91,6 +91,7 @@ class PerformanceChecks : Instrumentation() {
             "logos" -> return LogoChecks.run(this)
             "episodes" -> return EpisodeChecks.run(this)
             "seasons" -> return SeasonsChecks.run(this)
+            "manyseasons" -> return ManySeasonsChecks.run(this)
             "playernotice" -> return PlayerNoticeChecks.run(this)
             "offline" -> return OfflineChecks.run(this)
             "gridnote" -> return GridNoteChecks.run(this)

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:locale="fa">
-    <!-- A long season's stretch of fifty: a title-page row's range, and what a screen reader says
-         for the player's compact chip («۱–۵۰»). The numbers arrive in Persian digits. -->
+    <!-- Before the title page's chips, one per season, the newest first: «فصل‌ها ۱۰ ۹ ۸ …». -->
+    <string name="seasons_title">فصل‌ها</string>
+    <!-- A long season's stretch of fifty: what a screen reader says for the compact chip («۱–۵۰»)
+         on the title page and in the player. The numbers arrive in Persian digits. -->
     <string name="episode_range">قسمت %1$s تا %2$s</string>
-    <!-- A long season's row: «فصل ۱، قسمت ۱ تا ۵۰». A comma, not a dot: beside Persian digits
-         a dot reads as a zero («۱ ·» as «۱۰»). -->
+    <!-- What a screen reader calls the tiles of such a stretch: «فصل ۱، قسمت ۱ تا ۵۰». A comma,
+         not a dot: beside Persian digits a dot reads as a zero («۱ ·» as «۱۰»). -->
     <string name="season_range">%1$s، %2$s</string>
 </resources>

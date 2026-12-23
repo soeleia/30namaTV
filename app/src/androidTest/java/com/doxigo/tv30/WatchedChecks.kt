@@ -25,7 +25,8 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * Run the existing instrumentation runner with -e check watched. A four-episode series: episode 1
+ * Run the existing instrumentation runner with -e check watched. A four-episode season, with a newer
+ * one whose chip comes before it in the player: episode 1
  * played past its credits mark and on to episode 2 is recorded seen, and the player's episodes and
  * the title page both mark it, beside a started one (3) and the one Play resumes (2, the server's point).
  */
@@ -48,7 +49,9 @@ object WatchedChecks {
         var hls = ids.mapIndexed { i, id ->
             val name = if (i == 2) "Hidden name" else ""
             """{"info":{"file_id":"$id","season":1,"episode_number":${i + 1},"episode_name":"$name"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"},"options":{"end":"00:05:00"}}"""
-        }.joinToString(",")
+        }.plus((1..2).map { // the season after it, whose chip comes first in the player and on the title page
+            """{"info":{"file_id":"${ids[0]}-s2e$it","season":2,"episode_number":$it},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"},"options":{"end":"00:05:00"}}"""
+        }).joinToString(",")
         val title = """{"id":1,"title":{"english":"Watched check"},"options":{"title_type":"series","free_stream":true}}"""
         var saved = "null"
         val client = silentPlayerClient().addInterceptor { chain ->
@@ -139,7 +142,12 @@ object WatchedChecks {
                 panel = tiles(host.window.decorView)
                 panel.size == 4 && panel.all { it.width > 0 }
             }
-            runOnMainSync { states(host, panel, watching = 2) }
+            runOnMainSync {
+                states(host, panel, watching = 2)
+                val seasons = listOf(2, 1).map { host.getString(R.string.season_n, it) }
+                val chips = texts(host.window.decorView).filter { it in seasons }
+                check(chips == seasons) { "The player's seasons are not newest first: $chips" }
+            }
             SystemClock.sleep(600)
             capture("watched-panel")
             runOnMainSync {
@@ -199,8 +207,8 @@ object WatchedChecks {
             saved = """{"file_id":"$prefix-173","time":120,"progress":20}"""
             details = startActivitySync(DetailsActivity.intent(targetContext, JSONObject(title)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as DetailsActivity
             val longSeries = checkNotNull(details)
-            await("Long series did not display its first range") {
-                (field(longSeries, "watch") as Button).isFocused && tiles(longSeries.window.decorView).any { it.width > 0 && number(it) == 1 }
+            await("Long series did not open on the range Play resumes") {
+                (field(longSeries, "watch") as Button).isFocused && tiles(longSeries.window.decorView).any { it.width > 0 && number(it) == 173 }
             }
             sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
             await("Down did not land on the fourth range's resume episode") {
@@ -323,6 +331,13 @@ object WatchedChecks {
     private fun tiles(root: View): List<View> = when {
         root.javaClass.simpleName == "EpisodeView" -> if (root.isShown && root.contentDescription != null) listOf(root) else emptyList()
         root is ViewGroup -> (0 until root.childCount).flatMap { tiles(root.getChildAt(it)) }.distinctBy(::number)
+        else -> emptyList()
+    }
+
+    private fun texts(root: View): List<String> = when {
+        !root.isShown -> emptyList()
+        root is TextView -> listOf(root.text.toString())
+        root is ViewGroup -> (0 until root.childCount).flatMap { texts(root.getChildAt(it)) }
         else -> emptyList()
     }
 

@@ -48,6 +48,11 @@
          48dp above the waiting rows. -->
     <dimen name="details_rows_top">431dp</dimen>
     <dimen name="details_rows_raised">186dp</dimen>
+    <!-- A series of several seasons has their 48dp chips where a row's 30dp title stands
+         (Seasons.kt): its tiles sit this much lower, 12dp of it air between the chips and what is
+         above them, and by another line of chips (and its 8dp gap) when a season is over fifty long. -->
+    <dimen name="details_seasons_drop">30dp</dimen>
+    <dimen name="details_seasons_line">56dp</dimen>
 
     <dimen name="lb_browse_title_text_size">28sp</dimen>
     <dimen name="lb_browse_header_text_size">20sp</dimen>

@@ -2255,7 +2255,8 @@ class PlayerFragment : VideoSupportFragment() {
     private fun openEpisodes() {
         val playing = file ?: return
         val context = requireContext()
-        val seasons = files.groupBy { it.optJSONObject("info")?.optInt("season") ?: 0 }.toSortedMap()
+        // The newest first, as on the title page; what plays next goes by [files], in their own order.
+        val seasons = files.groupBy { it.optJSONObject("info")?.optInt("season") ?: 0 }.toSortedMap(reverseOrder())
         // The tile being watched says so, its red bar where playback is now.
         val watching = JSONObject().put("progress", player.duration.takeIf { it > 0 }?.let { player.currentPosition * 100 / it } ?: 0L)
         val shelves = seasons.map { (season, list) -> getString(R.string.season_n, season) to list }

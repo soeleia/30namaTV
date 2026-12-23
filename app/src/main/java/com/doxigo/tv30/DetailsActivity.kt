@@ -24,7 +24,6 @@ import androidx.leanback.widget.ArrayObjectAdapter
 import androidx.leanback.widget.DiffCallback
 import androidx.leanback.widget.HeaderItem
 import androidx.leanback.widget.ListRow
-import androidx.leanback.widget.ListRowPresenter
 import androidx.leanback.widget.OnItemViewClickedListener
 import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.Lifecycle
@@ -40,8 +39,8 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
- * A title, Netflix-style: its art and facts, Play, the trailer and the three list toggles, then
- * seasons, cast and titles like it as rows. List endpoints already return the whole title, so the page draws at once and
+ * A title, Netflix-style: its art and facts, Play, the trailer and the three list toggles, then its
+ * episodes, cast and titles like it as rows. List endpoints already return the whole title, so the page draws at once and
  * `single` only fills in what the list left out.
  */
 class DetailsActivity : TvActivity() {
@@ -53,17 +52,22 @@ class DetailsActivity : TvActivity() {
     private val toggles = mutableMapOf<String, Button>()
     private lateinit var rowsFragment: RowsSupportFragment
     /** Start-anchored rows that remember their card, as on home, by [rowIds]. */
-    private val rows = ArrayObjectAdapter(CardRowPresenter())
+    private val rows = ArrayObjectAdapter(SeasonRowPresenter())
     /** What Play picks up, after its verb: a series' episode («فصل ۱، قسمت ۴»), a film's time left («۴۳ دقیقه مانده»). */
     private var resumeLabel: String? = null
     /** What Play does with [resumeLabel]'s episode or film: resume it, start the next one (UpNext.kt), or start it over. */
     private var playVerb = R.string.watch
     /** The plan asked for again from Play (see [knowUser]); one at a time. */
     private var userAsk: Job? = null
-    /** The row and tile of the episode Play leads to: where Down first lands, in its season (and its stretch of a long one). */
+    /**
+     * The shelf and tile of the episode Play leads to: where Down first lands, in its season (and its
+     * stretch of a long one). Held while the remote is among the rows, whose place is the viewer's.
+     */
     private var landing: Pair<Int, Int>? = null
-    /** The seasons' rows of tiles, in order; coming back to the page their tiles catch up in place (see [onRestart]). */
-    private val episodeRows = mutableListOf<ArrayObjectAdapter>()
+    /** The episodes' row (Seasons.kt); coming back to the page its tiles catch up in place (see [onRestart]). */
+    private var seasons: SeasonsRow? = null
+    /** Whether the remote is among the rows, risen under the names. */
+    private var risen = false
     private var episodeFiles = emptyList<JSONObject>()
     private var episodePoint: JSONObject? = null
     private var episodeRevision = 0
@@ -102,16 +106,14 @@ class DetailsActivity : TvActivity() {
         }
         // The rows wait under the actions. Once the remote moves into them they rise to just below
         // the names, and the facts, synopsis and actions step aside; moving back up reverses it.
-        val waiting = resources.getDimensionPixelSize(R.dimen.details_rows_top)
-        val raised = resources.getDimensionPixelSize(R.dimen.details_rows_raised)
         val aside = listOf(R.id.bb_meta, R.id.genres, R.id.next_air, R.id.bb_plot, R.id.credits, R.id.actions).map { findViewById<View>(it) }
         val rowsView = findViewById<View>(R.id.rows)
-        var risen = false
+        val travel = (resources.getDimensionPixelSize(R.dimen.details_rows_top) - resources.getDimensionPixelSize(R.dimen.details_rows_raised)).toFloat()
         // The names stay over every row: a row scrolled above the focused one fades away rather
         // than sliding over them, or being cut off at the top of the screen.
         val past = PastRows { fragment.verticalGridView }
         fragment.setOnItemViewSelectedListener { _, _, _, _ -> past.update() }
-        fragment.setAlignment(waiting)
+        alignRows()
         val page = findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0)
         fun onPage(view: View?) = generateSequence(view) { it.parent as? View }.any { it === page }
         window.decorView.viewTreeObserver.addOnGlobalFocusChangeListener { old, new ->
@@ -124,14 +126,11 @@ class DetailsActivity : TvActivity() {
             val inRows = fragment.view?.hasFocus() == true
             if (inRows == risen) return@addOnGlobalFocusChangeListener
             risen = inRows
-            // Once, on the way in: straight to the episode to resume, not rows and tiles short of it.
-            if (inRows) landing?.let { (row, tile) ->
-                landing = null
-                fragment.setSelectedPosition(row, false, ListRowPresenter.SelectItemViewHolderTask(tile).apply { isSmoothScroll = false })
-            }
-            fragment.setAlignment(if (inRows) raised else waiting)
+            // On the way out: back to the episode to resume, if it moved while the remote was in there.
+            if (!inRows) land()
+            alignRows()
             // The grid re-aligns in one layout pass; offset it back by the distance and let it travel.
-            rowsView.translationY = (if (inRows) waiting - raised else raised - waiting).toFloat()
+            rowsView.translationY = if (inRows) travel else -travel
             rowsView.animate().translationY(0f).setInterpolator(Motion.drawer).setDuration(Motion.MOVE).start()
             aside.forEach {
                 it.animate().alpha(if (inRows) 0f else 1f).setInterpolator(Motion.easeOut)
@@ -170,6 +169,7 @@ class DetailsActivity : TvActivity() {
             // Nothing came in their place: a plan that can't stream it, or a film after all.
             episodesBones?.let { rows.remove(it) }
             episodesBones = null
+            alignRows()
             showCast()
             similar.await()?.let(::showSimilar)
         }
@@ -192,16 +192,37 @@ class DetailsActivity : TvActivity() {
         )
     }
 
-    /** Risen rows cover the actions, so Up from the first row has nothing above it: send it to Play. */
+    /** Risen rows cover the actions, so Up from the first row's title or its seasons has nothing above it: send it to Play. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // The bones are the only row while they stand, and a row with nothing to focus takes the
         // remote itself: the rows rose over the actions with no tile lit. Down waits for the tiles.
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN && episodesBones != null) return true
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && rowsFragment.view?.hasFocus() == true && rowsFragment.selectedPosition == 0) {
-            if (event.action == KeyEvent.ACTION_DOWN) watch.requestFocus()
+            if (event.action == KeyEvent.ACTION_DOWN && seasons?.up() != true) watch.requestFocus()
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun onSettled() {
+        seasons?.settle()
+    }
+
+    /**
+     * Where the first row's artwork sits, waiting under the actions or risen: lower by what its
+     * seasons' chips stand taller than a title. Under the episodes' bones 30nama's own count of the
+     * seasons says whether there will be any, so the bones wait where the tiles will.
+     */
+    private fun alignRows() {
+        val lines = seasons?.lines ?: if (episodesBones != null && (title.obj("info")?.optInt("seasons") ?: 0) > 1) 1 else 0
+        val drop = if (lines == 0) 0 else resources.getDimensionPixelSize(R.dimen.details_seasons_drop) + (lines - 1) * resources.getDimensionPixelSize(R.dimen.details_seasons_line)
+        rowsFragment.setAlignment(resources.getDimensionPixelSize(if (risen) R.dimen.details_rows_raised else R.dimen.details_rows_top) + drop)
+    }
+
+    /** The seasons turn to Play's episode, once. */
+    private fun land() {
+        landing?.let { seasons?.turnTo(it) }
+        landing = null
     }
 
     override fun onResume() {
@@ -219,7 +240,7 @@ class DetailsActivity : TvActivity() {
      */
     override fun onRestart() {
         super.onRestart()
-        if (episodeRows.isNotEmpty() && spoilersHidden != Settings.hideSpoilers) {
+        if (seasons != null && spoilersHidden != Settings.hideSpoilers) {
             lifecycleScope.launch { showEpisodes(preparePlayback = false) }
         }
         askEpisodes()
@@ -441,25 +462,24 @@ class DetailsActivity : TvActivity() {
     }
 
     /**
-     * Series list their episodes up front; the stream answer is where they live. Each season's row
-     * draws at once as designed tiles; each tile's own frame (EpisodeFrames, from the same answer's
+     * Series list their episodes up front; the stream answer is where they live. The season's tiles
+     * draw at once, designed; each tile's own frame (EpisodeFrames, from the same answer's
      * files) fades in once it is on screen and extracted, or at once when it was before.
-     * A season longer than fifty is a row per fifty, «فصل ۱، قسمت ۱ تا ۵۰», as the official app chunks
-     * it: Down jumps fifty episodes, every header says where it is, and Leanback draws only the rows on screen.
-     * Called again once the rows are up, it only brings their tiles and Play up to date, unless the
-     * rows themselves have changed. A film has no rows; the same answer says where its Play picks up.
+     * The seasons are chips over one row of tiles, the newest first, and a season longer than fifty is
+     * a chip per fifty, «۱–۵۰», as the official app chunks it (Seasons.kt).
+     * Called again once the row is up, it only brings its tiles and Play up to date. A film has none; the same answer says where its Play picks up.
      */
     private suspend fun loadEpisodes() {
         val stream = (askStream() ?: return).getOrElse {
             // Tiles already up keep what they show; none yet, their place says why. A film's Play
             // keeps its word, and the player says why if it can't play either.
-            if (!title.isMovie && episodeRows.isEmpty()) noteEpisodes(errorText(it))
+            if (!title.isMovie && seasons == null) noteEpisodes(errorText(it))
             return
         }
         if (session != Api.sessionId) return
         val all = stream.optJSONArray("hls").objects()
         if (title.isMovie) return resumeFilm(all, stream.optJSONObject("continue_watching"))
-        if (all.isEmpty()) return run { if (episodeRows.isEmpty()) noteEpisodes(getString(R.string.episodes_none)) }
+        if (all.isEmpty()) return run { if (seasons == null) noteEpisodes(getString(R.string.episodes_none)) }
         episodeFiles = all
         episodePoint = stream.optJSONObject("continue_watching")
         Watched.seed(this, all, episodePoint)
@@ -489,7 +509,7 @@ class DetailsActivity : TvActivity() {
         var label: String? = null
         var position: Pair<Int, Int>? = null
         val built = mutableListOf<Pair<String, List<EpisodeItem>>>()
-        val seasons = all.groupBy { it.obj("info")?.optInt("season") ?: 0 }.filterKeys { it != 0 }.toSortedMap()
+        val seasons = all.groupBy { it.obj("info")?.optInt("season") ?: 0 }.filterKeys { it != 0 }.toSortedMap(reverseOrder())
         seasons.forEach { (season, files) ->
             val card = { file: JSONObject ->
                 val fileId = file.str("info", "file_id")
@@ -523,7 +543,7 @@ class DetailsActivity : TvActivity() {
         val plan = withContext(Dispatchers.Default) { episodePlan(all, saved, history, art, hideSpoilers) }
         if (revision != episodeRevision || session != Api.sessionId) return
         val built = plan.rows
-        if (built.isEmpty()) return run { if (episodeRows.isEmpty()) noteEpisodes(getString(R.string.episodes_none)) }
+        if (built.isEmpty()) return run { if (seasons == null) noteEpisodes(getString(R.string.episodes_none)) }
         if (preparePlayback) warm(plan.file ?: all.firstOrNull())
         playVerb = plan.verb
         resumeLabel = plan.label
@@ -532,33 +552,22 @@ class DetailsActivity : TvActivity() {
         // Even a tile with no episode name needs a rebind to hide or restore its frame.
         val diff = SameEpisode(redraw = spoilersHidden != hideSpoilers)
         spoilersHidden = hideSpoilers
-        // The rows as they stand: their tiles catch up in place, the one under the remote keeping it.
-        if (built.map { it.first } == episodeRows.indices.map { (rows[it] as ListRow).headerItem.name }) {
-            return built.forEachIndexed { at, (_, cards) -> episodeRows[at].setItems(cards, diff) }
+        val standing = seasons
+        val row = standing ?: SeasonsRow(this, rowIds++, ArrayObjectAdapter(EpisodePresenter(this))).also { seasons = it }
+        // Under the remote the tiles catch up around it, whatever season came out meanwhile; else they
+        // turn to Play's episode, where Down lands.
+        row.update(built, landing, stay = risen && standing != null, diff)
+        if (standing == null) {
+            // In the place of the note or the bones; a remote on the note goes on to Play's episode.
+            val instead = episodesNote ?: episodesBones
+            val among = instead != null && rowsFragment.view?.hasFocus() == true && rowsFragment.verticalGridView?.selectedPosition == 0
+            if (instead != null) rows.replace(0, row) else rows.add(0, row)
+            episodesNote = null
+            episodesBones = null
+            if (among) rowsFragment.setSelectedPosition(0, false)
         }
-        // Else they are made again: the first time, in the note's place, or because a season came out
-        // or a long one ran into its next fifty while the page was open. Filled in by their old
-        // places, every row after such a change showed the stretch before its own under its old header.
-        val old = if (episodesNote != null || episodesBones != null) 1 else episodeRows.size
-        val among = rowsFragment.view?.hasFocus() == true && (rowsFragment.verticalGridView?.selectedPosition ?: old) < old
-        val episodes = EpisodePresenter(this)
-        val made = built.map { (header, cards) -> ListRow(HeaderItem(rowIds++, header), ArrayObjectAdapter(episodes).apply { setItems(cards, null) }) }
-        if (old == 0) rows.addAll(0, made) else {
-            // What was first gives its place to the first season, so a remote on it stays in that row.
-            rows.replace(0, made.first())
-            rows.removeItems(1, old - 1)
-            rows.addAll(1, made.drop(1))
-        }
-        episodeRows.clear()
-        made.mapTo(episodeRows) { it.adapter as ArrayObjectAdapter }
-        episodesNote = null
-        episodesBones = null
-        // The remote was among them (asked again from the note, say): on to Play's episode.
-        if (among) {
-            val (row, tile) = landing ?: (0 to 0)
-            landing = null
-            rowsFragment.setSelectedPosition(row, false, ListRowPresenter.SelectItemViewHolderTask(tile).apply { isSmoothScroll = false })
-        }
+        if (standing == null || !risen) landing = null
+        alignRows()
     }
 
     private fun episodeActions(file: JSONObject, season: Int) {
@@ -576,12 +585,8 @@ class DetailsActivity : TvActivity() {
             val action = options[index]
             when (action) {
                 R.string.episode_jump -> jumpToEpisode(season, seasonFiles) { target ->
-                    val first = episodeRows.indexOfFirst { (it[0] as EpisodeItem).file.obj("info")?.optInt("season") == season }
-                    if (first >= 0) {
-                        landing = null
-                        rowsFragment.setSelectedPosition(first + target.first, false,
-                            ListRowPresenter.SelectItemViewHolderTask(target.second).apply { isSmoothScroll = false })
-                    }
+                    seasons?.run { start(season)?.let { turnTo(it + target.first to target.second) } }
+                    landing = null
                 }
                 R.string.episode_mark_watched, R.string.episode_mark_unwatched -> mark(listOf(file), !watched)
                 else -> confirm(getString(R.string.season_n, season), getString(R.string.season_mark_confirm), getString(action)) {
@@ -627,6 +632,7 @@ class DetailsActivity : TvActivity() {
         val row = ListRow(ArrayObjectAdapter(bone.presenter).apply { addAll(0, List(bone.count) { bone }) })
         rows.add(0, row)
         episodesBones = row
+        alignRows()
     }
 
     /**
@@ -676,6 +682,7 @@ class DetailsActivity : TvActivity() {
         if (episodesBones != null) rows.replace(0, note) else rows.add(0, note)
         episodesBones = null
         episodesNote = note
+        alignRows()
     }
 
     private fun showCast() {

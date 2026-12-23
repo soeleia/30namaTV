@@ -139,7 +139,7 @@ internal fun List<Card>.prepareCaptions(count: Int = size) {
  * Focus is the cards' own white ring and lift (see Motion); rows are never dimmed, only their
  * titles step down (see [RowTitle]).
  */
-class CardRowPresenter : ListRowPresenter(FocusHighlight.ZOOM_FACTOR_NONE) {
+open class CardRowPresenter : ListRowPresenter(FocusHighlight.ZOOM_FACTOR_NONE) {
     /** A row's last focused card, by row id (rows without an id, like search's, start over). */
     private val positions = HashMap<Long, Int>()
 
@@ -191,7 +191,7 @@ class CardRowPresenter : ListRowPresenter(FocusHighlight.ZOOM_FACTOR_NONE) {
  * the face drawn for its script, Peyda for Persian and Inter for Latin: search's "attack on
  * titan" in Peyda's Latin ran its words together.
  */
-private class RowTitle : RowHeaderPresenter() {
+internal open class RowTitle : RowHeaderPresenter() {
     private var latin: Typeface? = null
     private var persian: Typeface? = null
 
