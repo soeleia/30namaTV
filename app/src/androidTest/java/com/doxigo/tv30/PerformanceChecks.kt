@@ -66,7 +66,7 @@ class PerformanceChecks : Instrumentation() {
             }
         }
         when (requestedCheck) {
-            "streamtiming", "streamlinks", "streamdisk", "streamfast" -> return StreamTiming.run(this, checkNotNull(requestedCheck))
+            "streamfar", "streamheld", "streampinned", "streamnarrow", "streamnear", "streamoff", "streamdisk", "streamnext", "streamback", "streamrefused", "streamsilent", "streamquiet", "streamopen" -> return StreamTiming.run(this, checkNotNull(requestedCheck))
             "cards", "hometiming" -> return TimingChecks.run(this, home = requestedCheck == "hometiming")
             "intro" -> return IntroChecks.run(this)
             "controls" -> return ControlsChecks.run(this)

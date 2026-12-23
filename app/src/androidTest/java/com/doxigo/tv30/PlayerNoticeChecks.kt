@@ -118,7 +118,7 @@ object PlayerNoticeChecks {
                 for (broken in listOf("down", "forbidden", "garbled")) {
                     // The page's own `stream` from the player it was left by, landed before the count
                     // starts: on CI's emulator it came after, and the player read as asking twice.
-                    // The playlist it then asks for to dial the CDN (Buffering.warm), too.
+                    // The playlist it then asks for (Buffering.warm), too.
                     await("The title page's own `stream` did not land ($language, $broken)") {
                         (field(host, "episodesAsk") as Job?)?.isActive != true && (field(host, "warming") as Job?)?.isActive != true
                     }

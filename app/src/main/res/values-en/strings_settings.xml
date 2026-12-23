@@ -26,7 +26,7 @@
     </plurals>
 
     <string name="settings_buffer">Preload</string>
-    <string name="settings_buffer_help">Loads what\'s coming onto the TV\'s storage before you reach it, so short drops in the connection don\'t stop playback. The percentage is a share of what\'s left of the title. The light part of the seek bar is what\'s ready, and it keeps growing while you pause.</string>
+    <string name="settings_buffer_help">Loads what\'s coming onto the TV\'s storage before you reach it, so short drops in the connection don\'t stop playback. The first seconds load while a title\'s page is open, so Play starts sooner. The percentage is a share of what\'s left of the title. The light part of the seek bar is what\'s ready, and it keeps growing while you pause.</string>
     <string name="settings_buffer_off">Off: only a minute or two, held in memory.</string>
     <string name="settings_buffer_ahead">At %1$s, about %2$s are ready ahead of the picture in a two-hour 1080p film.</string>
     <string name="settings_buffer_capped">At %1$s, about %2$s are ready ahead of the picture in a two-hour 1080p film: all this TV\'s free space holds.</string>

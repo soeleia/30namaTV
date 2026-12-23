@@ -66,6 +66,7 @@ object EpisodeFrames {
         val (first, later) = framePoints(episode.endMark)
         return lock.withLock {
             if (withContext(Dispatchers.IO) { out.exists() }) return@withLock out
+            Buffering.awaitOpening()
             // Clipped to start at the first point, so the extractor's opening frame is the one wanted
             // and no segment from the episode's start is fetched for it.
             val item = MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8)

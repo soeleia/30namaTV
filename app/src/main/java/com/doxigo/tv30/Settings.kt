@@ -43,6 +43,16 @@ object Settings {
         get() = prefs.getBoolean("adaptive_preload", false)
         set(v) = prefs.edit().putBoolean("adaptive_preload", v).apply()
 
+    /**
+     * What one connection to the video server gets, in bits a second, as the last viewing measured it:
+     * where Auto's first quality comes from until segments measure it. A TV's first viewing assumes
+     * 6 Mbps. ExoPlayer's own guess, 1 Mbps (860 kbps for Iran), started Mux's test film at 480p and
+     * held it 30 s on a 20 Mbps link; 6 Mbps every time instead stalled 10 s at the start on a 1.5 Mbps one.
+     */
+    var bandwidth: Long
+        get() = prefs.getLong("bandwidth", 6_000_000L)
+        set(v) = prefs.edit().putLong("bandwidth", v).apply()
+
     /** "Auto" or a height ("720p"); the player maps it onto a title's own labels with [pickQuality]. */
     val QUALITIES = listOf("Auto", "1080p", "720p", "480p")
     var quality: String
@@ -54,6 +64,9 @@ object Settings {
     var speed: Float
         get() = prefs.getFloat("speed", 1f)
         set(v) = prefs.edit().putFloat("speed", v).apply()
+
+    /** What title [id] plays at: a series, of more [files] than one, keeps the speed last chosen for it. */
+    fun speedOf(id: Int, files: Int) = if (files > 1) prefs.getFloat("speed.$id", speed) else speed
 
     /** A quality's audio variant, keyed as the stream API keys them: "default" (Auto), "6ch" (5.1), "2ch" (stereo). */
     val AUDIOS = listOf("default", "6ch", "2ch")
@@ -77,9 +90,9 @@ object Settings {
 
     /**
      * «صرفه‌جویی در اینترنت», off by default, for metered internet: nothing is fetched ahead of the
-     * remote (home's covers and logos, the hero's next pages, a YouTube trailer's page on the title
-     * page: TrailerActivity.preload), episodes take no new frames (EpisodeFrames) and the player
-     * shows no seek previews. The film's read-ahead keeps [bufferPercent].
+     * remote (home's covers and logos, the hero's next pages, a YouTube trailer's page and the film's
+     * opening on the title page: TrailerActivity.preload, Buffering.open), episodes take no new frames
+     * (EpisodeFrames) and the player shows no seek previews. The film's read-ahead keeps [bufferPercent].
      */
     var saveData: Boolean
         get() = prefs.getBoolean("save_data", false)

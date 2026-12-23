@@ -251,19 +251,41 @@ class DetailsActivity : TvActivity() {
     }
 
     /**
-     * The CDN dialled for [file], the one Play opens, and the disk cache opened, so the player finds both waiting
-     * (Buffering.warm); and the TV's decoders read, which the player waits on before its first quality (Decoders).
+     * The playlists of [file], the one Play opens of the title's [files], and its first seconds from
+     * [at] fetched, so the player finds both waiting (Buffering.warm and open); and the TV's decoders
+     * read, which the player waits on before its first quality (Decoders).
      */
-    private fun warm(file: JSONObject?) {
+    private fun warm(file: JSONObject?, at: Long, files: Int) {
         warming?.cancel()
         if (file == null || Settings.saveData || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         warming = lifecycleScope.launch {
             val url = withContext(Dispatchers.Default) { Playlists.initial(file, Settings.quality, Settings.audio, Decoders.maxHeight) }
-            if (url != null && session == Api.sessionId) Buffering.warm(applicationContext, url)
+            if (url == null || session != Api.sessionId) return@launch
+            val speed = Settings.speedOf(title.titleId, files)
+            val playlists = Buffering.warm(applicationContext, url, speed)
+            // With Play pressed by now, the player is asking for these itself.
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                Buffering.open(applicationContext, playlists, at * 1000, speed, file.str("file", "subtitle", Settings.subtitle))
+            }
         }
     }
 
     private var warming: Job? = null
+
+    /** The page is left for the player, which reads along with [warming]. */
+    private var playing = false
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        playing = intent.component?.className == PlayerActivity::class.java.name
+        super.startActivity(intent, options)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Left for anywhere else, it only takes up the connection.
+        if (!playing) warming?.cancel()
+        playing = false
+    }
 
     private fun bind() {
         // The critics' scores make way when the line would otherwise lose its end, the length and
@@ -487,7 +509,7 @@ class DetailsActivity : TvActivity() {
     }
 
     private data class EpisodePlan(
-        val rows: List<Pair<String, List<EpisodeItem>>>, val file: JSONObject?, val verb: Int,
+        val rows: List<Pair<String, List<EpisodeItem>>>, val file: JSONObject?, val at: Long, val verb: Int,
         val label: String?, val landing: Pair<Int, Int>?,
     )
 
@@ -530,7 +552,7 @@ class DetailsActivity : TvActivity() {
             }
         }
         prepareEpisodeCards(built.map { it.second }, position?.first)
-        return EpisodePlan(built, resume, verb, label, position)
+        return EpisodePlan(built, resume, playAt, verb, label, position)
     }
 
     private suspend fun showEpisodes(preparePlayback: Boolean) {
@@ -544,7 +566,7 @@ class DetailsActivity : TvActivity() {
         if (revision != episodeRevision || session != Api.sessionId) return
         val built = plan.rows
         if (built.isEmpty()) return run { if (seasons == null) noteEpisodes(getString(R.string.episodes_none)) }
-        if (preparePlayback) warm(plan.file ?: all.firstOrNull())
+        if (preparePlayback) warm(plan.file ?: all.firstOrNull(), plan.at, all.size)
         playVerb = plan.verb
         resumeLabel = plan.label
         landing = plan.landing
@@ -645,7 +667,7 @@ class DetailsActivity : TvActivity() {
         Watched.seed(this, files, saved)
         // Left in its credits, a film starts over (UpNext.kt), and Play says «تماشا» again.
         val (index, at) = Watched.upNext(this, files, point?.first ?: -1, point?.second ?: 0L)
-        warm(files.getOrNull(index) ?: files.firstOrNull())
+        warm(files.getOrNull(index) ?: files.firstOrNull(), at, files.size)
         // Its length as this TV played it or the server's point implies it, else 30nama's own minutes.
         val length = files.getOrNull(index)?.let { Watched.of(this, it)?.duration }?.takeIf { it > 0 }
             ?: title.obj("info", "time")?.optInt("default")?.let { it * 60L } ?: 0L

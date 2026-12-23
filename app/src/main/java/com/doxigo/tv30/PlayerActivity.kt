@@ -57,6 +57,7 @@ import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -142,16 +143,9 @@ class PlayerFragment : VideoSupportFragment() {
     /** What the system and Assistant see and steer; the remote's media keys go through it too (see [onKey]). */
     private lateinit var session: PlayerSession
     private val prefs by lazy { requireContext().getSharedPreferences("player", Context.MODE_PRIVATE) }
-    /**
-     * The connection's speed, where Auto's first rung comes from until segments measure it: what the
-     * last viewing measured, else [INITIAL_ESTIMATE]. ExoPlayer's own guess, 1 Mbps (860 kbps for
-     * Iran), started Mux's test film at 480p and held it 30 s on a 20 Mbps link; a fixed 6 Mbps
-     * instead stalled 10 s at the start on a 1.5 Mbps one. Disk reads don't count (not network).
-     */
-    private val bandwidth by lazy {
-        DefaultBandwidthMeter.Builder(requireContext()).setInitialBitrateEstimate(prefs.getLong("bandwidth", INITIAL_ESTIMATE)).build()
-    }
-    private val downloads by lazy { PlaybackDownloads(bandwidth.transferListener) }
+    /** Disk reads don't count (not network). Starts from what the last viewing measured (Settings.bandwidth). */
+    private val bandwidth by lazy { DefaultBandwidthMeter.Builder(requireContext()).setInitialBitrateEstimate(Settings.bandwidth).build() }
+    private val downloads by lazy { PlaybackDownloads(bandwidth) }
 
     private val sessionId = Api.sessionId
     private var postId = 0
@@ -200,7 +194,8 @@ class PlayerFragment : VideoSupportFragment() {
             // the connection whenever it loads (see Buffering).
             .setLoadControl(Buffering.loadControl())
             .setPriorityTaskManager(Buffering.priority)
-            .setBandwidthMeter(bandwidth)
+            .setBandwidthMeter(downloads)
+            .setTrackSelector(DefaultTrackSelector(context, downloads.selections))
             .setAudioAttributes(AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).setUsage(C.USAGE_MEDIA).build(), true)
             // Headphones that drop out mid-film pause it rather than send it to the TV's speakers.
             .setHandleAudioBecomingNoisy(true)
@@ -210,8 +205,8 @@ class PlayerFragment : VideoSupportFragment() {
                 // Each subtitle's Persian put right as it is parsed (see Subtitles.cleaned).
                 .setSubtitleParserFactory(Subtitles.Parsers()))
             .build()
-        player.setPlaybackSpeed(Settings.speed) // a series' own, once known (load), and the panel's then hold
         player.addListener(downloads)
+        player.setPlaybackSpeed(Settings.speed) // a series' own, once known (load), and the panel's then hold
         applyTrackPreferences()
         session = PlayerSession(context, player, ::previousEpisode, ::nextEpisode)
         player.addListener(object : Player.Listener {
@@ -281,7 +276,7 @@ class PlayerFragment : VideoSupportFragment() {
     private fun readAhead() {
         prefetching?.cancel()
         prefetching = lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) { Buffering.prefetch(requireContext(), player, bandwidth, ::upcoming) }
+            repeatOnLifecycle(Lifecycle.State.STARTED) { Buffering.prefetch(requireContext(), player, downloads, ::upcoming) }
         }
     }
 
@@ -472,7 +467,7 @@ class PlayerFragment : VideoSupportFragment() {
 
     override fun onDestroy() {
         super.onDestroy()
-        prefs.edit().putLong("bandwidth", bandwidth.bitrateEstimate).apply()
+        Settings.bandwidth = downloads.starting
         session.release()
         player.release()
     }
@@ -561,7 +556,7 @@ class PlayerFragment : VideoSupportFragment() {
             }
         }
         files = stream.optJSONArray("hls").objects()
-        if (files.size > 1) player.setPlaybackSpeed(prefs.getFloat("speed.$postId", Settings.speed))
+        player.setPlaybackSpeed(Settings.speedOf(postId, files.size))
         val resume = stream.optJSONObject("continue_watching")
         // What was playing when the process went, else the episode tile that opened this; null for neither.
         val restored = restored
@@ -2309,8 +2304,6 @@ class PlayerFragment : VideoSupportFragment() {
         const val REFRESH_GAP_MS = 60_000L
         /** How long a title that ended with nothing after it holds its last frame before the player closes. */
         const val END_BEAT_MS = 1_500L
-        /** The connection's speed (bps) a TV's first viewing assumes until its segments measure it. */
-        const val INITIAL_ESTIMATE = 6_000_000L
         /** Without a credits mark, how long before the end (s) the next episode is offered and counted down to. */
         const val NO_MARK_LEAD_S = 25L
         /** The sleep timer's choices past off and the end of this episode, in minutes; [SLEEP_END] is that end. */

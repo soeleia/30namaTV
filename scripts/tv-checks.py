@@ -151,20 +151,46 @@ def launch_release(adb, apk, output):
 
 
 def prepare_stream(adb):
+    """A clip laid out as 30nama's films are: each quality with its sound in files of its own, stereo
+    and 5.1, in four-second files of their real sizes. Only the padding (muxrate) tells them apart.
+    And a subtitle as long as a film's, in a file of its own."""
+    video = {"240p": (400_000, "426x240"), "720p": (1_500_000, "1280x720"), "1080p": (3_000_000, "1920x1080")}
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as payload:
         subprocess.run([
             "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
-            "-t", "240", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-keyint_min", "48",
-            "-sc_threshold", "0", "-b:v", "600k", "-maxrate", "700k", "-bufsize", "1200k", "-f", "hls",
-            "-hls_time", "2", "-hls_playlist_type", "vod", "-hls_segment_filename", "%03d.ts", "index.m3u8",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=5.1",
+            "-t", "240", "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-b:v", "180k",
+            "-maxrate", "220k", "-bufsize", "400k", "-g", "96", "-keyint_min", "96", "-sc_threshold", "0", "-bf", "0",
+            "-c:a", "aac", "clip.mkv",
         ], cwd=folder, check=True, timeout=90)
-        with tarfile.open(fileobj=payload, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        command = ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "clip.mkv"]
+        streams = {**{name: (0, rate) for name, (rate, _) in video.items()}, "192k-2": (1, 192_000), "192k-6": (2, 192_000)}
+        for name, (stream, rate) in streams.items():
+            command += ["-map", f"0:{stream}", "-c", "copy", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
+                        "-hls_segment_options", f"muxrate={rate}", "-hls_segment_filename", f"{name}_%03d.ts", f"{name}.m3u8"]
+        subprocess.run(command, cwd=folder, check=True, timeout=90)
+        for name in streams:
+            # An episode's 650 signed addresses make 135 KB of playlist, which this clip's 60 do not.
+            playlist = Path(folder, f"{name}.m3u8")
+            playlist.write_text(playlist.read_text().replace("#EXT-X-ENDLIST", ("#" + "0" * 198 + "\n") * 660 + "#EXT-X-ENDLIST"))
+        for master, names in (("auto", video), ("pinned", ["1080p"])):
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-INDEPENDENT-SEGMENTS"]
+            lines += [f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="{name}",NAME="audio",CHANNELS="{n}",URI="192k-{n}.m3u8"' for name in names for n in (2, 6)]
+            for name in names:
+                lines += [f'#EXT-X-STREAM-INF:BANDWIDTH={video[name][0]},RESOLUTION={video[name][1]},AUDIO="{name}"', f"{name}.m3u8"]
+            Path(folder, f"{master}.m3u8").write_text("\n".join(lines) + "\n")
+        def clock(second):
+            return f"{second // 3600:02}:{second // 60 % 60:02}:{second % 60:02},000"
+        Path(folder, "fa.srt").write_text("".join(
+            f"{i + 1}\n{clock(i * 5)} --> {clock(i * 5 + 4)}\nاین زیرنویس فقط برای آزمایش است، خط {i + 1}\n\n" for i in range(1_200)))
+        with tarfile.open(fileobj=payload, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
             for part in Path(folder).iterdir():
-                archive.add(part, arcname=part.name)
+                if part.suffix != ".mkv":
+                    archive.add(part, arcname=part.name)
         payload.seek(0)
         subprocess.run(adb + ["shell", "run-as", "com.doxigo.tv30", "mkdir", "-p", "cache/flow"], check=True, timeout=15)
-        subprocess.run(adb + ["shell", "-T", "run-as", "com.doxigo.tv30", "tar", "-xf", "-", "-C", "cache/flow"],
-                       stdin=payload, check=True, timeout=60)
+        subprocess.run(adb + ["shell", "-T", "run-as", "com.doxigo.tv30", "tar", "-xzf", "-", "-C", "cache/flow"],
+                       stdin=payload, check=True, timeout=120)
 
 
 def main():
@@ -172,7 +198,8 @@ def main():
     parser.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"))
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--output", type=Path, default=Path("app/build/reports/tv-checks"))
-    stream_checks = ("streamtiming", "streamlinks", "streamdisk", "streamfast")
+    stream_checks = ("streamfar", "streamheld", "streampinned", "streamnarrow", "streamnear", "streamoff", "streamdisk", "streamnext",
+                     "streamback", "streamrefused", "streamsilent", "streamquiet", "streamopen")
     parser.add_argument("--check", action="append", choices=CHECKS + ("cards", "hometiming") + stream_checks)
     parser.add_argument("--release", type=Path, metavar="APK",
                         help="after the suites, open a guest poster in Details using this release APK")

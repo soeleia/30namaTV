@@ -20,6 +20,85 @@ The self-test uses synthetic dumps and works without adb. The second command pri
 
 Repeat each run three times. Report the median and range, along with missing readings. Sampling itself adds load, especially on older TVs. Keep intervals identical across builds.
 
+## 2026-12-23 Starting and buffering films
+
+On a simulated connection like the one to 30nama's video server that day, a film played **10.8x sooner** after Play, 24 seconds were ready **2.0x sooner** and a seek past all that was fetched played on **1.4x sooner** than in 1.5.16.
+
+| Elapsed time, ms | 1.5.16 | After |
+| --- | ---: | ---: |
+| Playing after Play | 2,460 (1,845 to 2,691) | 228 (156 to 856) |
+| 24 s buffered | 6,428 (5,459 to 7,325) | 3,214 (2,986 to 4,224) |
+| From seek to new picture | 1,196 (1,187 to 1,216) | 770 (275 to 831) |
+| From seek to playing again | 1,468 (1,453 to 1,508) | 1,060 (519 to 1,103) |
+
+Medians and ranges of eight films per build, four on each of two emulators. Each time Play was pressed on the title page, 1.5 seconds after that had fetched what it fetches. The film starts once 2.5 seconds are ready. Neither build stalled. The seek went to 181 seconds, past everything fetched.
+
+With the emulator posing as a TV, films played after 194 ms (166 to 370) against 3,152 ms (2,960 to 3,288). There the old build also fetched the stereo sound, dropped it and began again with the 5.1.
+
+30nama's films keep their sound in files of its own, beside the picture's. The checks of 2026-12-14 below used a clip without that and missed that the parallel loading they measured never ran on a film. It looked for two requests in a row from one playlist, and the picture's and the sound's take turns. So while the memory buffer filled, films in 1.5.14 to 1.5.16 came one picture segment and one sound segment at a time. The clip is now laid out as the films are, and each check also counts the connections.
+
+What changed:
+
+- **Before Play.** Details fetches all three playlists the player goes through, the last two together. It used to fetch the first, and Play then waited for the others one after the other.
+- **The opening on disk.** Then it fetches the segments that Play waits for, from where the film will start, and the subtitle. In 1080p that is about 1.7 MB for every title page opened, watched or not, and up to twice that for a film left late in a segment. With Data Saver on Details fetches nothing, and with preload off only the playlists. Play pressed before the opening is all there reads along with it, and leaving the page for anything else stops it. How fast it came counts as if the player had asked for it itself. Without that, a film on a connection slower than the last viewing's started sooner and then stopped for three seconds. Episode tiles take their frames after it.
+- **No false start.** The player loads the first quality and sound listed before it chooses, and threw them away when it chose others. The playlist it gets now lists its choice first: the quality Auto will start in and, on a TV, the sound with the most channels.
+- **Several segments at once.** Up to four of the picture and two of the sound, as many as will all be there by the time the film needs the next one, even if they share the viewer's own line. After a seek the first one has the line to itself, in a quality one connection can carry, and goes out over a connection that is already open. It used to wait for a new one.
+- **Sound on disk.** The read-ahead used to save the picture alone, so an outage stopped the film where the memory buffer ended. It now saves both, for the film and for the next episode's first 30 seconds.
+
+The other lines, a check each, in ms unless it says otherwise:
+
+| Check | Measured | 1.5.16 | After |
+| --- | --- | ---: | ---: |
+| `streamheld` | Playing after Play | 5,054 (5,041 to 7,172) | 190 (155 to 423) |
+| `streamheld` | 24 s buffered | 12,362 (11,160 to 17,456) | 9,503 (9,448 to 10,402) |
+| `streamheld` | From seek to playing again | 1,418 (1,401 to 3,469) | 938 (925 to 1,018) |
+| `streampinned` | Playing after Play | 5,509 (4,953 to 5,576) | 250 (143 to 386) |
+| `streampinned` | 24 s buffered | 40,004 (39,386 to 40,033) | 20,222 (20,055 to 20,483) |
+| `streampinned` | Stalled before that | 15,460 (15,423 to 15,595) | 0 (0 to 0) |
+| `streamnarrow` | Playing after Play | 3,816 (3,667 to 5,090) | 330 (133 to 465) |
+| `streamnarrow` | 24 s buffered | 13,564 (13,475 to 15,925) | 12,197 (11,923 to 12,756) |
+| `streamnarrow` | From seek to playing again | 2,222 (2,200 to 2,242) | 1,767 (1,742 to 2,002) |
+| `streamnear` | Playing after Play | 380 (298 to 606) | 196 (164 to 398) |
+| `streamnear` | 24 s buffered | 1,224 (1,142 to 1,484) | 1,016 (960 to 1,325) |
+| `streamopen` | Playing, left just before a segment ends | 3,320 to 3,331 | 551 to 583 |
+| `streamopen` | Playing, Play pressed 1.8 s after the title answered | 1,831 to 2,662 | 711 to 726 |
+| `streamopen` | Playing, line slower than the last viewing | 7,027 to 7,041 | 193 to 195 |
+| `streamopen` | The same, left just before a segment ends | 9,772 to 9,842 | 253 to 261 |
+| `streamopen` | Playing at double speed, a series | 3,272 to 3,291 | 192 to 253 |
+| `streamoff` | Playing after Play, Data Saver on | 3,357 to 3,396 | 2,320 to 2,788 |
+| `streamoff` | Playing after Play, preload off | 2,627 to 2,628 | 963 to 986 |
+| `streamdisk` | 180 s on disk, paused | 30,112 (29,100 to 30,899) | 15,956 (15,467 to 16,691) |
+| `streamdisk` | Connection lost, 40 s past the memory buffer | stops | plays on |
+| `streamnext` | Next episode playing | 1,688 (1,610 to 1,757) | 167 (159 to 221) |
+| `streamrefused` | 24 s buffered, two connections taken | 6,112 (5,490 to 6,284) | 3,717 (3,595 to 4,391) |
+| `streamrefused` | 24 s buffered in 1080p, three taken | 39,849 to 39,946 | 26,077 to 26,079 |
+| `streamrefused` | 24 s buffered in 1080p, every second new one refused | 39,369 to 40,549 | 27,474 to 32,874 |
+
+Where the viewer's own line is the limit (`streamnarrow`, 4 Mb/s in all), fetching together brings nothing after the start, and takes no longer. What was fetched ahead is lost to a viewer who skips past it: the picture took 6.3 MB there by the end of the seek, against 5.1 MB. `streampinned` is 1080p at 3 Mb/s over connections that get 1.9 Mb/s each: one at a time can't keep up with it, several can.
+
+`streamheld` gives each connection 1.9 Mb/s of a faster line, as a throttled route does. Auto goes by what several connections get together. There a film opens with about 12 seconds in 240p and goes on in 1080p, where 1.5.16 opened with four seconds in 720p, went down to 240p and stayed there. A film's first segment, and the first after a seek, still comes over one connection. Auto chooses those by what one connection gets and goes up from there. Going by all of them together, a seek took 6.3 seconds to play on. In a fixed quality (`streampinned`) seeks take as long as before.
+
+`streamopen` opens films at the harder moments: left a second before a segment ends, with Play pressed while the opening comes, on a connection slower than the last viewing's, and a series watched at double speed. It fails if anything the title page fetched is left unplayed, or is fetched again.
+
+The rest are connections that misbehave:
+
+- `streamrefused` is a server that takes only two or three requests at once and answers any more with 403 or 503, or that refuses every second new connection for good, as when a VPN has several exits. When one is turned down the app halves how many it asks for at once, and adds one back after every ten that come.
+- `streamsilent` is a connection that stops answering without a word, as when a VPN drops. The player waits two seconds for a segment that has stopped coming ahead of it and four for a playlist or for what the title page is fetching, then asks for it itself. With one connection dead, films played after 4 to 10 seconds, against 5 to 38 in 1.5.16. The player's own request over such a connection still waits out its 30 seconds, as before.
+- `streamback` goes back five seconds, with the connection and without it. What has just played is on disk, so it plays in about 0.2 seconds either way, in the quality it had.
+- `streamquiet` is a film that opens on black. Its small first segments say little about the connection, and a seek still goes to the quality that one connection can carry.
+
+These are debug builds on two emulators with the same Android 16 phone image, run at the same moment on a busy host, with the real player, decoder and disk cache. The [stream checks](../app/src/androidTest/java/com/doxigo/tv30/StreamTiming.kt) answer the app's requests themselves, at the pace of a connection with that delay and speed, slow start included. The delay (140 ms a request, 560 ms for a new connection) was measured to the real server from one place. Its speed was not, as no film is free to stream signed out, nor was how it takes six connections at once. On a physical TV, compare **Quality & Speed > Playback diagnostics** instead.
+
+Run on a disposable, signed-out emulator with FFmpeg on the host:
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+python3 scripts/tv-checks.py --serial emulator-5554 --check streamfar --check streamheld --check streampinned \
+  --check streamnarrow --check streamnear --check streamoff --check streamdisk --check streamnext \
+  --check streamback --check streamrefused --check streamsilent --check streamquiet \
+  --check streamopen
+```
+
 ## 2026-12-14 HLS playback
 
 On a delayed test stream, the player buffered the first 24 seconds of video **2.40x faster**. Playback started **15% sooner**. Seeking to an uncached point barely changed.
@@ -38,7 +117,7 @@ When Details used to warm a playlist, Play requested it again. It can now reuse 
 
 The table isolates the foreground changes. At the 24-second mark, median video bytes read increased from 2,050,780 to 2,109,000. Extra requests can already be in progress when the user skips ahead or exits. Neither build requested a segment twice on this delayed link. After the disk changes, a repeat of the packaged check gave median times of 218 ms to a frame, 545 ms to playing and 1,455 ms to buffer through 24 seconds.
 
-The [stream checks](../app/src/androidTest/java/com/doxigo/tv30/StreamTiming.kt) use FFmpeg with libx264 to generate a 240-second, 320x180, 24 fps test pattern at a target of 600 kb/s, without audio, in two-second segments. A local OkHttp interceptor adds 120 ms per request and 6 ms per 8 KiB read on the delayed link. Each request gets its own bandwidth in this mode. The gains depend on the server and network allowing that concurrency. This test cannot establish a speedup for a physical TV, VPN or production CDN.
+The stream checks used FFmpeg with libx264 to generate a 240-second, 320x180, 24 fps test pattern at a target of 600 kb/s, without audio, in two-second segments. A local OkHttp interceptor adds 120 ms per request and 6 ms per 8 KiB read on the delayed link. Each request gets its own bandwidth in this mode. The gains depend on the server and network allowing that concurrency. This test cannot establish a speedup for a physical TV, VPN or production CDN.
 
 The shared-link check charges each 8 KiB read 45 ms per active request, plus the same initial 120 ms per request. Through 24 seconds buffered, the two runs went from 15.28 and 14.91 seconds to 13.73 and 13.47 seconds. The preview extractor now waits for spare buffer before opening automatically. Repeated segment requests fell from two to zero in both runs. Manual scrubbing can still open it immediately.
 
@@ -48,12 +127,7 @@ On the fast link (3 ms per request, no added read delay), median playback start 
 
 In separate checks against the public Mux demo stream, the emulator dropped 0 of 2,300 frames during measured seeks after the foreground changes and 0 of 2,310 with the final changes. It loaded all 64 preview thumbnails in 12.3 and 15.7 seconds respectively. The first cached preview appeared 21 and 13 ms after the remote press. Both runs recovered after a six-second outage and played the buffer out during a permanent outage. These checks exercise behavior on a variable public network. The optimized release also launched and opened a guest poster in Details.
 
-Run on a disposable, signed-out emulator with FFmpeg on the host. The checks install the debug app and test APK and write generated video into the app cache.
-
-```sh
-./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
-python3 scripts/tv-checks.py --serial emulator-5554 --check streamtiming --check streamlinks --check streamfast --check streamdisk
-```
+The checks behind these numbers are gone. Those of [2026-12-23](#2026-12-23-starting-and-buffering-films) took their place, with a clip laid out as real films are.
 
 ## 2026-12-14 poster and episode timings
 
