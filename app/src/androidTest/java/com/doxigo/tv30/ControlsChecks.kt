@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.source.SilenceMediaSource
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
 
 /** Run the existing instrumentation runner with -e check controls. */
 object ControlsChecks {
@@ -29,10 +30,11 @@ object ControlsChecks {
         val originalClient = Api.http
         val originalUser = Api.user
         val clientField = Api::class.java.getDeclaredField("http").apply { isAccessible = true }
+        val answer = """{"info":{"title":{"english":"Controls check"}},"hls":[{"info":{"file_id":"test"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"}}]}"""
         val client = silentPlayerClient().addInterceptor { chain ->
             check(chain.request().url.pathSegments.last() == "stream")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body("""{"success":true,"result":{"info":{"title":{"english":"Controls check"}},"hls":[{"info":{"file_id":"test"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8"}}]}}""".toResponseBody()).build()
+                .body("""{"success":true,"result":$answer}""".toResponseBody()).build()
         }.build()
         try {
             runOnMainSync {
@@ -257,7 +259,19 @@ object ControlsChecks {
             sendKeySync(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT))
             await("Seek under a note did not land and play") { player.isPlaying && player.currentPosition >= beforeSeek + 5_000 }
             runOnMainSync { PlayerFragment::class.java.getDeclaredMethod("hideNote").apply { isAccessible = true }.invoke(fragment) }
-            result.putString("stream", "PASS: five-second remote timeout, inactivity reset, play/pause focus, panel return, pause/resume, remote/button/bar forward resume, 5 s bar steps, held acceleration, self-landing and hidden-controls seeks, seek cancellation, paused rewind, stale-bar, idle and note-interrupted seeks\n")
+
+            // Play on the title page hands its own answer over, and the film is asked to play before the
+            // first layout gives anything focus: Leanback's hide timer never started, and the controls stayed.
+            runOnMainSync { host.finish() }
+            await("First player did not close") { host.isDestroyed }
+            setInTouchMode(false) // as on a TV: a touch window never has the focus Leanback looks for
+            runOnMainSync { Api.keepStream(1, true, JSONObject(answer)) }
+            activity = startActivitySync(PlayerActivity.intent(targetContext, 1, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as PlayerActivity
+            val opened = activity.supportFragmentManager.findFragmentById(android.R.id.content) as PlayerFragment
+            await("The title page's answer did not play") { field(opened, "handedOver") == true && (field(opened, "player") as ExoPlayer).isPlaying }
+            await("Controls stayed up over a title just started from its page") { !opened.isControlsOverlayVisible }
+            result.putString("stream", "PASS: five-second remote timeout, inactivity reset, play/pause focus, panel return, pause/resume, remote/button/bar forward resume, 5 s bar steps, held acceleration, self-landing and hidden-controls seeks, seek cancellation, paused rewind, stale-bar, idle and note-interrupted seeks, controls hiding after a start from the title page\n")
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
             resultCode = Activity.RESULT_CANCELED
@@ -266,6 +280,7 @@ object ControlsChecks {
             await("Player activity did not close") { activity?.isDestroyed != false }
             runOnMainSync {
                 Api.user = originalUser
+                Api.keepStream(1, true, null)
                 clientField.set(Api, originalClient)
             }
             client.dispatcher.cancelAll()

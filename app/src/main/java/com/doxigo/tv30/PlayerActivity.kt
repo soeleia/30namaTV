@@ -354,6 +354,17 @@ class PlayerFragment : VideoSupportFragment() {
         super.showControlsOverlay(runAnimation)
     }
 
+    /**
+     * Leanback starts the hide timer as playback does, but only if the view has focus by then, and
+     * never tries again. With the title page's own `stream` answer the film is asked to play before
+     * the first layout has given anything focus, and the controls stayed up until Back.
+     */
+    override fun setControlsOverlayAutoHideEnabled(enabled: Boolean) {
+        val starts = enabled && !isControlsOverlayAutoHideEnabled
+        super.setControlsOverlayAutoHideEnabled(enabled)
+        if (starts && isResumed && view?.hasFocus() == false) tickle()
+    }
+
     override fun setPlaybackSeekUiClient(client: PlaybackSeekUi.Client?) {
         super.setPlaybackSeekUiClient(client?.let { delegate ->
             object : PlaybackSeekUi.Client() {
