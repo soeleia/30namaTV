@@ -11,5 +11,6 @@
     <string name="translation_stop">Stop translation</string>
     <string name="translation_confirm_cost">Send English subtitles to %1$s? About $%2$s per two-hour film. Actual charges vary. Saved translations are reused.</string>
     <string name="translation_confirm_free">Send subtitles to %1$s? Free within your allowance, then about $%2$s per two-hour film. Actual charges vary.</string>
+    <string name="translation_confirm_unknown">Send English subtitles to %1$s? Its price isn\'t known here; check it on %2$s\'s site first. Saved translations are reused.</string>
     <string name="translation_stopped">Stopped. Completed batches are saved. Requests already sent may still be billed.</string>
 </resources>

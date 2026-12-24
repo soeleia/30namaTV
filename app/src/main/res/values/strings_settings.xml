@@ -107,6 +107,8 @@
     <!-- Under the help: what a film costs on the model in use, %s the dollars in Persian digits («۰٫۹۲»). -->
     <string name="settings_model_cost">حدود %s دلار برای هر فیلم دوساعته، از اعتبار حساب خودتان.</string>
     <string name="settings_model_cost_free">در سهمیهٔ رایگانِ Gemini رایگان است؛ بیرون از آن، حدود %s دلار برای هر فیلم دوساعته.</string>
+    <!-- A model the service's own list brought, newer than the app: %1$s its service. -->
+    <string name="settings_model_cost_unknown">این مدلِ تازهٔ %1$s است و قیمتش اینجا معلوم نیست؛ در سایت خودش ببینید. هزینه از اعتبار حسابتان کم می‌شود.</string>
     <!-- A model picked before its key is in: %1$s its service, %2$s the model that translates meanwhile. -->
     <string name="settings_model_missing_key">کلید %1$s را پایین‌تر وارد کنید؛ تا آن موقع ترجمه با %2$s است.</string>
     <string name="settings_model_no_key">برای ترجمه، کلید یکی از سرویس‌های پایین را وارد کنید.</string>

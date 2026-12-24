@@ -11,5 +11,6 @@
     <string name="translation_stop">توقف ترجمه</string>
     <string name="translation_confirm_cost">زیرنویس انگلیسی برای %1$s فرستاده شود؟ هزینهٔ تقریبی برای فیلم دوساعته %2$s دلار است. ترجمهٔ ذخیره‌شده دوباره هزینه ندارد.</string>
     <string name="translation_confirm_free">زیرنویس برای %1$s فرستاده شود؟ تا سقف سهمیه رایگان است. پس از آن، برای فیلم دوساعته حدود %2$s دلار هزینه دارد.</string>
+    <string name="translation_confirm_unknown">زیرنویس انگلیسی برای %1$s فرستاده شود؟ قیمت این مدل اینجا معلوم نیست؛ اول در سایت %2$s ببینید. ترجمهٔ ذخیره‌شده دوباره هزینه ندارد.</string>
     <string name="translation_stopped">ترجمه متوقف شد. بخش‌های کامل ذخیره شدند. درخواست‌های قبلی ممکن است هزینه داشته باشند.</string>
 </resources>

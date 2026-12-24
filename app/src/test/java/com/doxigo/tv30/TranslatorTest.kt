@@ -247,9 +247,77 @@ class TranslatorTest {
         val claude = { provider: Translator.Provider -> provider === Translator.CLAUDE }
         assertEquals("claude-opus-5-5", Translator.choose("", claude)?.id) // nothing picked: the keyed provider's best
         assertEquals("claude-sonnet-5-5", Translator.choose("claude-sonnet-5-5", claude)?.id)
+        assertEquals("claude-opus-5-6", Translator.choose("claude-opus-5-6", claude)?.id)
+        assertEquals("gemini-4-neon", Translator.choose("gemini-4-neon", { it === Translator.GEMINI })?.id)
+        assertEquals("gemini-3.8-flash", Translator.choose("", { it === Translator.GEMINI })?.id) // a free key's default stays a free model
         assertEquals("claude-opus-5-5", Translator.choose("gemini-3.8-flash", claude)?.id) // picked, but no Gemini key
         assertEquals("gpt-6.1-sol", Translator.choose("", { it === Translator.OPENAI || it === Translator.GEMINI })?.id) // OpenAI ahead of Gemini
-        assertEquals(null, Translator.choose("claude-opus-5-5") { false })
+        assertEquals(null, Translator.choose("claude-opus-5-5", { false }))
+        // One the provider's own list brought can be picked, and never leads without a pick.
+        val all = Translator.MODELS + Translator.Model(Translator.CLAUDE, "claude-opus-6", "Claude Opus 6", null)
+        assertEquals("claude-opus-6", Translator.choose("claude-opus-6", claude, all)?.id)
+        assertEquals("claude-opus-5-5", Translator.choose("", claude, all)?.id)
+    }
+
+    /** What a provider's list adds: new models that write text, not the known, the old, the small or the special. */
+    @Test
+    fun offered() = runBlocking {
+        fun claude(id: String, line: String, made: String, low: Boolean = true, stage: String = "active") =
+            """{"id":"$id","display_name":"Name of $id","line":"$line","created_at":"${made}T00:00:00Z","lifecycle":"$stage","capabilities":{"effort":{"supported":$low,"low":{"supported":$low}}}}"""
+        fun gemini(id: String, thinking: Boolean = true, method: String = "generateContent") =
+            """{"name":"models/$id","displayName":"Name of $id","thinking":$thinking,"supportedGenerationMethods":["$method","countTokens"]}"""
+        fun gpt(id: String, created: Int, shutdown: String = "null") = """{"id":"$id","object":"model","created":$created,"shutdown_date":$shutdown}"""
+        val replies = mapOf(
+            "api.anthropic.com" to """{"data":[${listOf(
+                claude("claude-opus-6", "opus", "2027-02-01"), claude("claude-opus-5-6", "opus", "2026-12-21"),
+                claude("claude-haiku-6", "haiku", "2027-01-10"), claude("claude-plain-6", "opus", "2027-01-10", low = false),
+                claude("claude-opus-5-5", "opus", "2026-09-21"), claude("claude-opus-5", "opus", "2026-06-01"),
+                claude("claude-gone-6", "opus", "2027-01-10", stage = "deprecated")).joinToString()}]}""",
+            "generativelanguage.googleapis.com" to """{"models":[${listOf(
+                gemini("gemini-3.1-pro-preview"), gemini("gemini-3.8-flash"), gemini("gemini-4-neon"), gemini("gemini-5-pro"), gemini("gemini-xenon"),
+                gemini("gemini-5-flash-lite"), gemini("gemini-5-flash-image"), gemini("gemini-nano-banana-3"), gemini("gemini-flash-latest"),
+                gemini("gemini-5-live", method = "bidiGenerateContent"), gemini("gemini-embedding-3", thinking = false), gemini("gemma-5")).joinToString()}]}""",
+            "api.openai.com" to """{"data":[${listOf(
+                gpt("gpt-5.5", 10), gpt("gpt-6-astra", 20), gpt("gpt-6.1-sol", 30), gpt("gpt-7-astra", 50), gpt("gpt-7", 60), gpt("gpt-7-luna", 60),
+                gpt("gpt-7-astra-2027-01-01", 50), gpt("gpt-7-codex", 60), gpt("gpt-image-3", 60), gpt("gpt-realtime-3", 60), gpt("gpt-4o", 60),
+                gpt("gpt-6.5-sol", 40, "\"2027-03-01\""), gpt("ft:gpt-7:mine", 70)).joinToString()}]}""",
+        )
+        val original = Translator.client
+        var code = 200
+        Translator.client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("")
+                .body(replies.getValue(chain.request().url.host).toResponseBody()).build()
+        }.build()
+        try {
+            suspend fun ids(provider: Translator.Provider) = Translator.offered(provider, "fixture")?.map { it.id }
+            assertEquals(listOf("claude-opus-6"), ids(Translator.CLAUDE))
+            assertEquals(listOf("gemini-5-pro", "gemini-xenon"), ids(Translator.GEMINI))
+            assertEquals(listOf("gpt-7", "gpt-7-astra"), ids(Translator.OPENAI))
+            assertEquals(listOf("GPT-7", "GPT-7 Astra"), Translator.offered(Translator.OPENAI, "fixture")?.map { it.name })
+            assertEquals(null, Translator.offered(Translator.CLAUDE, "fixture")?.single()?.cents)
+            code = 401
+            assertEquals(null, ids(Translator.CLAUDE)) // it won't say: what it last said is kept
+        } finally {
+            Translator.client = original
+        }
+    }
+
+    /** A model that won't take the request is the model's fault, not a service that is down. */
+    @Test
+    fun wrongModel() {
+        val original = Translator.client
+        Translator.client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(404).message("")
+                .body("""{"error":{"message":"model not found"}}""".toResponseBody()).build()
+        }.build()
+        try {
+            val refused = org.junit.Assert.assertThrows(Translator.Refused::class.java) {
+                runBlocking { Translator.translate(Translator.MODELS.first(), listOf(Translator.Line(0, 1000, "hello")), about, "fixture") }
+            }
+            assertEquals(Translator.Why.MODEL, refused.why)
+        } finally {
+            Translator.client = original
+        }
     }
 
     @Test

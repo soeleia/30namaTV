@@ -56,13 +56,16 @@ Browsing and 30nama playback need no keys. A few extras use API keys from other 
 
 - **TMDB** adds Trending This Week, More Like This, title logos, YouTube trailers, episode stills and Persian names for titles 30nama has none for. Its API key and its read access token both work.
 - **SubDL** and **OpenSubtitles** add more results to **Find subtitles**. A free OpenSubtitles key downloads five subtitles a day.
-- **Claude**, **OpenAI** and **Gemini** power **Make Persian subtitles**; pick the model under **Translation model**. Approximate cost for a two-hour film:
-  - Claude Opus 5.5, the most faithful Persian: $0.92
-  - Claude Sonnet 5.5 or GPT-6.1 Sol: $0.46
-  - GPT-6 Astra: $2.30
-  - Gemini 3.8 Flash: free within Gemini's free tier, but it slips more often
+- **Claude**, **OpenAI** and **Gemini** power **Make Persian subtitles**; pick one under **Settings > Services > Model**. Approximate cost for a two-hour film:
+  - Claude Opus 5.5, the most faithful Persian of those tested, or Opus 5.6: $0.92
+  - Claude Sonnet 5.5 or 5.6: $0.46
+  - GPT-6.1 Sol or GPT-6.2 Sol: $0.46
+  - GPT-6 Astra: $2.30; GPT-6.3 Astra: $1.84
+  - Gemini 3.8 Flash or Gemini Helium: free within Gemini's free tier, then $0.35; 3.8 Flash slips more often than Claude
+  - Gemini Neon: $0.69; Gemini Carbon: $0.92. Neither has a free tier
+  - Newer models show up in the list by themselves once that service's key is in. The app doesn't know their price and says so before it translates
 
-  Until you pick one, the best model of the first service with a key, in that order, translates. Costs go to your own account, and the result stays on the TV, so watching again is free. These services refuse connections from Iran without a VPN.
+  Until you pick one, the first service with a key translates, in that order, with Opus 5.5, GPT-6.1 Sol or Gemini 3.8 Flash. Costs go to your own account, and the result stays on the TV, so watching again is free. These services refuse connections from Iran without a VPN.
 
 Before translation starts, the player shows an estimate and asks for confirmation. You can stop a translation and resume later. Requests already sent may still be billed.
 

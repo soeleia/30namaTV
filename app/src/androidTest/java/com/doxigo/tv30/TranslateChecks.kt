@@ -39,6 +39,7 @@ object TranslateChecks {
         val originalTranslator = Translator.client
         val originalKey = Settings.savedKey(Translator.GEMINI.id)
         val originalModel = Settings.translatorModel
+        val originalModels = Settings.translatorModels
         val prefs = targetContext.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
         val originalSubtitle = prefs.getString("subtitle", null)
         val originalSecond = prefs.getString("subtitle2", null)
@@ -89,7 +90,9 @@ object TranslateChecks {
                     clientField.set(Api, api)
                     Translator.client = models
                     Settings.saveKey(Translator.GEMINI.id, "fixture-key")
-                    Settings.translatorModel = ""
+                    // In English, one only Gemini's own list knows: its price is not known, and the player says so.
+                    Settings.translatorModels = """[{"provider":"Gemini","id":"gemini-xenon","name":"Gemini Xenon"}]"""
+                    Settings.translatorModel = if (language == "en") "gemini-xenon" else ""
                     provider = checkNotNull(Translator.model).provider
                     Api.user = null
                     Api.language = language
@@ -106,6 +109,9 @@ object TranslateChecks {
                 val start = fragment.getString(R.string.translation_confirm)
                 await("Translation has no confirmation") { row(fragment, start) != null }
                 check(firstBatchCalls.get() == 0) { "A request was made before confirmation" }
+                if (language == "en") check(text(fragment).contains(fragment.getString(R.string.translation_confirm_unknown, "Gemini Xenon", provider.id))) { "An unknown price was not admitted" }
+                settle()
+                capture("translate-confirm-$language")
                 runOnMainSync { checkNotNull(row(fragment, start)).performClick() }
                 val forty = if (language == "fa") "۴۰٪" else "40%"
                 val watch = fragment.getString(R.string.subtitle_translate_watch)
@@ -188,6 +194,7 @@ object TranslateChecks {
                 prefs.edit().putString("subtitle", originalSubtitle).putString("subtitle2", originalSecond).apply()
                 Settings.saveKey(Translator.GEMINI.id, originalKey)
                 Settings.translatorModel = originalModel
+                Settings.translatorModels = originalModels
                 Translator.client = originalTranslator
                 Api.user = originalUser
                 Api.language = originalLanguage

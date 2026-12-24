@@ -145,6 +145,10 @@ object Settings {
     var translatorModel: String
         get() = prefs.getString("translator_model", null).orEmpty()
         set(v) = prefs.edit().putString("translator_model", v).apply()
+    /** The models the keyed services offered when last asked, beyond the ones Translator knows (its JSON). */
+    var translatorModels: String
+        get() = prefs.getString("translator_models", null).orEmpty()
+        set(v) = prefs.edit().putString("translator_models", v).apply()
 
     /**
      * The viewer's own API key for a service (Tmdb.NAME, Subtitles.SUBDL, Subtitles.OPENSUBTITLES),

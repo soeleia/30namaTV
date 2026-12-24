@@ -144,6 +144,7 @@ class SettingsActivity : TvActivity() {
         (rows.getOrNull(intent.getIntExtra(EXTRA_ROW, -1)) ?: categories.getChildAt(start)).takeFocus()
         rise(listOf(content.findViewById(R.id.settings_title), categories, scroll, detail))
         measure()
+        loadModels()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 AppUpdates.refresh()
@@ -808,17 +809,35 @@ class SettingsActivity : TvActivity() {
 
     /**
      * Which model makes Persian subtitles, every provider's in one list, so picking a model picks its
-     * provider. Before any pick it shows the one in use; the note says what a film costs on it, or,
-     * for a model whose key isn't in yet, which model translates meanwhile.
+     * provider; a sheet to pick from, as there are too many to press through. Before any pick it shows
+     * the one in use; the note says what a film costs on it, or, for a model whose key isn't in yet,
+     * which model translates meanwhile.
      */
-    private fun modelRow() = cycle(R.string.settings_translator_model, text(R.string.settings_translator_model_help), Translator.MODELS,
-        { Translator.picked ?: Translator.model ?: Translator.MODELS.first() }, { Settings.translatorModel = it.id }, note = ::modelNote) { it.name }
+    private fun modelRow() = Option(R.string.settings_translator_model, text(R.string.settings_translator_model_help),
+        value = { shownModel().name }, note = ::modelNote, trail = R.drawable.player_chevron) {
+        val models = Translator.models
+        choose(getString(R.string.settings_translator_model), models.map { it.name }, models.indexOf(shownModel())) {
+            Settings.translatorModel = models[it].id
+            refresh()
+        }
+    }
+
+    /** What the keyed services offer now, for the sheet to list: asked as the page opens and when a key first works. */
+    private fun loadModels() {
+        lifecycleScope.launch {
+            Translator.load()
+            refresh()
+        }
+    }
+
+    private fun shownModel() = Translator.picked ?: Translator.model ?: Translator.MODELS.first()
 
     private fun modelNote(): CharSequence {
         val model = Translator.model ?: return getString(R.string.settings_model_no_key)
-        Translator.picked?.takeIf { it !== model }?.let { return getString(R.string.settings_model_missing_key, it.provider.id, model.name) }
+        Translator.picked?.takeIf { it != model }?.let { return getString(R.string.settings_model_missing_key, it.provider.id, model.name) }
+        val cents = model.cents ?: return getString(R.string.settings_model_cost_unknown, model.provider.id)
         // Dollars as the app writes numbers: «۰٫۹۲» in Persian, 0.92 in English.
-        val dollars = String.format(Locale.US, "%.2f", model.cents / 100.0).let { if (Api.language == "fa") it.replace('.', '٫').persianDigits() else it }
+        val dollars = String.format(Locale.US, "%.2f", cents / 100.0).let { if (Api.language == "fa") it.replace('.', '٫').persianDigits() else it }
         return getString(if (model.free) R.string.settings_model_cost_free else R.string.settings_model_cost, dollars)
     }
 
@@ -872,6 +891,7 @@ class SettingsActivity : TvActivity() {
                 }
                 refresh()
                 answer(keyNote(s), works)
+                if (works == true && s in translators) loadModels()
             }
         } else {
             checks.remove(s.id)

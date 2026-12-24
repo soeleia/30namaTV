@@ -1903,9 +1903,10 @@ class PlayerFragment : VideoSupportFragment() {
             return Page(title, listOf(listOf(Group(null, listOf(again)))), note = translateError(error, model))
         }
         if (making.now == null) {
-            val cost = String.format(Locale.US, "%.2f", model.cents / 100.0)
-                .let { if (Api.language == "fa") it.replace('.', '٫').persianDigits() else it }
-            val note = getString(if (model.free) R.string.translation_confirm_free else R.string.translation_confirm_cost, model.name, cost)
+            val cost = model.cents?.let { String.format(Locale.US, "%.2f", it / 100.0) }
+                ?.let { if (Api.language == "fa") it.replace('.', '٫').persianDigits() else it }
+            val note = if (cost == null) getString(R.string.translation_confirm_unknown, model.name, model.provider.id)
+                else getString(if (model.free) R.string.translation_confirm_free else R.string.translation_confirm_cost, model.name, cost)
             val cancel = Choice(getString(R.string.sheet_cancel), null) { panel.back() }
             val start = Choice(getString(R.string.translation_confirm), null) { translate(second); panel.refresh() }
             return Page(title, listOf(listOf(Group(null, listOf(cancel, start)))), note = note)
@@ -2010,6 +2011,7 @@ class PlayerFragment : VideoSupportFragment() {
             Translator.Why.QUOTA -> R.string.subtitle_translate_quota
             Translator.Why.REGION -> R.string.subtitle_translate_region
             Translator.Why.BLOCKED -> R.string.subtitle_translate_blocked
+            Translator.Why.MODEL -> R.string.subtitle_translate_model
             Translator.Why.DOWN -> R.string.subtitle_translate_down
         }, error.provider)
         is Translator.NoSource -> getString(R.string.subtitle_translate_none)
