@@ -235,7 +235,10 @@ object ControlsChecks {
                 player.stop()
                 beforeSeek = player.currentPosition
             }
-            await("Idle bar lost the film's place") { glue.controlsRow?.currentPosition == beforeSeek && (glue.controlsRow?.duration ?: 0L) > 0 }
+            // Against the player's own place, not the one read as it stopped: its thread may still move that on a few ms.
+            await("Idle bar lost the film's place") {
+                player.currentPosition >= beforeSeek && glue.controlsRow?.currentPosition == player.currentPosition && (glue.controlsRow?.duration ?: 0L) > 0
+            }
             runOnMainSync {
                 fragment.tickle()
                 check(checkNotNull(fragment.view).findViewById<View>(androidx.leanback.R.id.playback_progress).requestFocus())
