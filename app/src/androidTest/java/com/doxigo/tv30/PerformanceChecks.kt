@@ -60,7 +60,7 @@ class PerformanceChecks : Instrumentation() {
     override fun onStart() {
         waitForIdleSync()
         targetContext.filesDir.resolve("home").deleteRecursively() // nor does a kept page answer for a fixture
-        if (requestedCheck in setOf("controls", "title", "subtitles", "secondsubtitle", "translate", "skip", "playback", "watched", "cards")) {
+        if (requestedCheck in setOf("controls", "title", "subtitles", "secondsubtitle", "subtitleoffer", "translate", "skip", "playback", "watched", "cards")) {
             PlayerActivity.testMediaSource = {
                 androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
             }
@@ -74,6 +74,7 @@ class PerformanceChecks : Instrumentation() {
             "trailer" -> return TrailerChecks.run(this)
             "subtitles" -> return SubtitleChecks.run(this)
             "secondsubtitle" -> return SubtitleChecks.run(this, two = true)
+            "subtitleoffer" -> return SubtitleChecks.run(this, offer = true)
             "translate" -> return TranslateChecks.run(this)
             "skip" -> return SkipChecks.run(this)
             "playback" -> return PlaybackChecks.run(this)

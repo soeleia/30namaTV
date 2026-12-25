@@ -73,6 +73,10 @@
          translate an English subtitle, and the page that shows how far it has got. %s is the
          model's name (Gemini, Claude, OpenAI), Latin, so it never opens a line. -->
     <string name="subtitle_translate">ساخت زیرنویس %s</string>
+    <!-- The skip pill when the subtitle sites have none in the second line's language: what it opens,
+         and quieter beside it why it is there («زیرنویس ژاپنی پیدا نشد»). -->
+    <string name="subtitle_make_ai">ساخت با هوش مصنوعی</string>
+    <string name="subtitle_none_language">زیرنویس %s پیدا نشد</string>
     <string name="subtitle_translate_by">ترجمه با %s</string>
     <string name="subtitle_translate_finding">در حال یافتن زیرنویس انگلیسی…</string>
     <!-- %s is the share done, already in Persian digits. -->

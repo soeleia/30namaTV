@@ -1004,6 +1004,7 @@ class PlayerFragment : VideoSupportFragment() {
         val next = nextFile()
         // Seeking out of its seconds, or past them, ends the offer for good.
         if (startOverMs > 0 && t * 1000 !in startOverMs - 1_000 until startOverMs + START_OVER_MS) startOverMs = 0
+        finds.offeredMs?.let { if (t * 1000 !in it - 1_000 until it + MAKE_OFFER_MS) finds.unfound = null }
         val (label, action) = when {
             startOverMs > 0 -> R.string.player_start_over to {
                 startOverMs = 0
@@ -1019,18 +1020,27 @@ class PlayerFragment : VideoSupportFragment() {
                 player.play()
             }
             end != null && t >= end && next != null -> R.string.next_episode to { nextEpisode() }
+            // Last: it waits for the others, and its seconds count from when it first shows. It only opens
+            // the page that says the cost and asks; nothing is sent from here.
+            offersMaking() -> R.string.subtitle_make_ai to {
+                finds.unfound = null
+                openPanel(translateSecondPage)
+            }
             else -> 0 to null
         }
+        if (label == R.string.subtitle_make_ai && finds.offeredMs == null) finds.offeredMs = t * 1000
         skipStartMs = when (label) {
             R.string.player_start_over -> startOverMs
             R.string.skip_intro -> (mark("intro_start") ?: 0) * 1000
             R.string.player_skip_recap -> (recapStart ?: 0) * 1000
+            R.string.subtitle_make_ai -> finds.offeredMs ?: 0
             else -> 0
         }
         skipEndMs = when (label) {
             R.string.player_start_over -> startOverMs + START_OVER_MS
             R.string.skip_intro -> (introEnd ?: 0) * 1000
             R.string.player_skip_recap -> (recapEnd ?: 0) * 1000
+            R.string.subtitle_make_ai -> (finds.offeredMs ?: 0) + MAKE_OFFER_MS
             else -> 0
         }
         if (label != offered) offer(label, action, next)
@@ -1041,7 +1051,7 @@ class PlayerFragment : VideoSupportFragment() {
     /**
      * Puts [label] on the pill, its glyph beside it (0 takes the pill away). The next episode says
      * which one it is and, with autoplay, counts down 10 s to it, the seconds on its label
-     * ([sayAutoplay]); with Settings' auto-skip, an intro or recap takes itself after a 1.5 s sweep
+     * ([sayAutoplay]); making the second subtitle says why it is offered; with Settings' auto-skip, an intro or recap takes itself after a 1.5 s sweep
      * that says so (Back keeps it), once per mark and file, so seeking back into one on purpose
      * offers the pill instead.
      */
@@ -1057,12 +1067,16 @@ class PlayerFragment : VideoSupportFragment() {
         if (label != 0) {
             val context = requireContext()
             val text = SpannableStringBuilder(getString(label))
-            if (label == R.string.next_episode && next != null) {
-                val which = getString(R.string.season_episode, next.obj("info")?.optInt("season") ?: 0, next.episodeNumber)
+            val aside = when {
+                label == R.string.next_episode && next != null -> getString(R.string.season_episode, next.obj("info")?.optInt("season") ?: 0, next.episodeNumber)
+                label == R.string.subtitle_make_ai -> secondLanguage?.let { getString(R.string.subtitle_none_language, languageName(it)) }
+                else -> null
+            }
+            if (aside != null) {
                 text.append("\u2003")
                 val from = text.length
-                text.append(which)
-                for (span in listOf(RelativeSizeSpan(0.82f), Face(context.font(if (which.isLatin) R.font.inter_medium else R.font.vazirmatn_medium)), Quiet))
+                text.append(aside)
+                for (span in listOf(RelativeSizeSpan(0.82f), Face(context.font(if (aside.isLatin) R.font.inter_medium else R.font.vazirmatn_medium)), Quiet))
                     text.setSpan(span, from, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
             skip.text = text
@@ -1073,6 +1087,7 @@ class PlayerFragment : VideoSupportFragment() {
             val glyph = ContextCompat.getDrawable(context, when (label) {
                 R.string.next_episode -> R.drawable.player_skip_next
                 R.string.player_start_over -> R.drawable.player_start_over
+                R.string.subtitle_make_ai -> R.drawable.player_subtitles
                 else -> R.drawable.player_skip_forward
             })!!
             val size = resources.getDimensionPixelSize(R.dimen.button_icon)
@@ -1080,7 +1095,7 @@ class PlayerFragment : VideoSupportFragment() {
             skip.setCompoundDrawablesRelative(glyph, null, null, null)
             when {
                 label == R.string.next_episode -> if (autoplays) countdown(NEXT_MS, ::autoplayNext)
-                label != R.string.player_start_over && action != null && Settings.autoSkip && autoSkipped.add(label) -> countdown(AUTO_SKIP_MS, action)
+                (label == R.string.skip_intro || label == R.string.player_skip_recap) && action != null && Settings.autoSkip && autoSkipped.add(label) -> countdown(AUTO_SKIP_MS, action)
             }
         }
         if (view != null) arrange()
@@ -1617,7 +1632,8 @@ class PlayerFragment : VideoSupportFragment() {
     /**
      * The second line's subtitle from the sites when 30nama has none in its language: the best match,
      * looked for once a file and shown without a word; with none, the first stays alone where it
-     * always sits.
+     * always sits, and the pill offers to have a model make it ([offersMaking]). Not when the sites
+     * could not be asked: they may have one the next time.
      */
     private fun fillSecond() {
         val language = secondLanguage ?: return
@@ -1627,8 +1643,11 @@ class PlayerFragment : VideoSupportFragment() {
         finds.filling = lifecycleScope.launch {
             if (finds.results?.isSuccess != true && finds.search?.isActive != true) search()
             finds.search?.join()
+            val results = finds.results?.getOrNull() ?: return@launch
+            val inLanguage = results.filter { it.language == language }
+            if (inLanguage.isEmpty() && language != "en" && (englishSource() != null || results.any { it.language == "en" })) finds.unfound = language
             // Two tries at most: SubSource turns away whoever asks for much at once.
-            for (found in finds.results?.getOrNull().orEmpty().filter { it.language == language }.sortedBy { it.hearingImpaired }.take(2)) {
+            for (found in inLanguage.sortedBy { it.hearingImpaired }.take(2)) {
                 val file = runCatching { Subtitles.download(found, wanted.episode, File(requireContext().cacheDir, "subtitles")) }
                     .onFailure { if (it is CancellationException) throw it }.getOrNull() ?: continue
                 // Unless the viewer has picked meanwhile.
@@ -1637,6 +1656,10 @@ class PlayerFragment : VideoSupportFragment() {
             }
         }.also { job -> job.invokeOnCompletion { view?.post { if (panel.shows(subtitlesPage) || panel.shows(secondPage)) panel.refresh() } } }
     }
+
+    /** Whether the pill offers to make the second line ([updateSkip]): [fillSecond] found none, a model has a key, and the viewer has not picked or made one since. */
+    private fun offersMaking() = finds.unfound != null && finds.unfound == secondLanguage && !panel.isOpen &&
+        secondPicked == null && finds.second == null && finds.lower.job == null && Translator.model != null
 
     /** [file] as this file's second line, moved by [offset] as the subtitle it was made from was. */
     private fun addSecond(found: Subtitles.Found, file: File, offset: Long = 0L) {
@@ -1692,6 +1715,9 @@ class PlayerFragment : VideoSupportFragment() {
         val below = LinkedHashMap<Subtitles.Found, MediaItem.SubtitleConfiguration>()
         var second: String? = null
         var filling: Job? = null
+        /** The language [filling] found none in, until the pill's offer to make one is taken or over, and where it was first offered (ms). */
+        var unfound: String? = null
+        var offeredMs: Long? = null
         val first = Making()
         val lower = Making()
 
@@ -2302,6 +2328,8 @@ class PlayerFragment : VideoSupportFragment() {
         const val AUTO_SKIP_MS = 1_500L
         /** How long a title picked up part-way offers its start, in playing time. */
         const val START_OVER_MS = 10_000L
+        /** How long the pill offers to make a second subtitle nobody has, in playing time: longer, as it has more to read. */
+        const val MAKE_OFFER_MS = 15_000L
         /** A 403 this soon after a fresh `stream` answer is not its signatures expiring: the note says so instead of asking again. */
         const val REFRESH_GAP_MS = 60_000L
         /** How long a title that ended with nothing after it holds its last frame before the player closes. */

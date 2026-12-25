@@ -28,8 +28,8 @@ import java.util.Locale
 import kotlin.math.abs
 
 object SubtitleChecks {
-    /** One subtitle; or, [two], the second one, in the player and in Settings: a run of its own, as both in one outlast the script's limit on a slow machine. */
-    fun run(instrumentation: Instrumentation, two: Boolean = false) = with(instrumentation) {
+    /** One subtitle; or, [two], the second one, in the player and in Settings; or the pill's [offer] to make it: runs of their own, as all in one outlast the script's limit on a slow machine. */
+    fun run(instrumentation: Instrumentation, two: Boolean = false, offer: Boolean = false) = with(instrumentation) {
         val result = Bundle()
         var resultCode = Activity.RESULT_OK
         var activity: PlayerActivity? = null
@@ -54,6 +54,10 @@ object SubtitleChecks {
                     Api.user = null
                     Api.language = language
                     prefs.edit().putString("subtitle", "fa").remove("subtitle2").remove("sub_gap").apply()
+                }
+                if (offer) {
+                    offer(language, prefs, clientField)
+                    continue
                 }
                 if (two) {
                     pairs(language, prefs, clientField)
@@ -123,7 +127,8 @@ object SubtitleChecks {
                 await("Player did not close") { host.isDestroyed }
                 activity = null
             }
-            result.putString("stream", if (two) "PASS: two subtitles at once with the main one on top (30nama's, found by itself, picked in Find, none found, off), Settings' second subtitle with its list, preview and gap row, and its rows clear of a large sample\n"
+            result.putString("stream", if (offer) "PASS: a second subtitle nobody has offered from a model, with a key only, never by auto-skip, asking before it starts, and gone once taken or sought past\n"
+                else if (two) "PASS: two subtitles at once with the main one on top (30nama's, found by itself, picked in Find, none found, off), Settings' second subtitle with its list, preview and gap row, and its rows clear of a large sample\n"
                 else "PASS: centered resting/visible-controls subtitles, RTL/LTR punctuation, Latin names, numbers, bidi controls, stacked cues, and LTR- and RTL-typed Persian files' letters and closing marks, Latin lines' included\n")
         } catch (error: Throwable) {
             result.putString("stream", error.stackTraceToString())
@@ -145,6 +150,9 @@ object SubtitleChecks {
 
     /** What the fixture's stream holds; [sites] outlives a case, as Subtitles keeps the first client it is given. */
     @Volatile private var stream = ""
+
+    /** A film 30nama has in Persian and English. */
+    private const val TWO = """{"success":true,"result":{"info":{"title":{"english":"Two subtitles"}},"hls":[{"info":{"file_id":"two"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{"fa":"https://fixture.invalid/fa.srt","en":"https://fixture.invalid/en.srt"}}}]}}"""
 
     /** 30nama and SubSource, which has the title in Spanish twice (the first for the hearing impaired) and in English. */
     private val sites by lazy {
@@ -205,7 +213,7 @@ object SubtitleChecks {
         PlayerActivity.testMediaSource = {
             androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
         }
-        stream = """{"success":true,"result":{"info":{"title":{"english":"Two subtitles"}},"hls":[{"info":{"file_id":"two"},"file":{"m3u8":"https://fixture.invalid/silent.m3u8","subtitle":{"fa":"https://fixture.invalid/fa.srt","en":"https://fixture.invalid/en.srt"}}}]}}"""
+        stream = TWO
         try {
             runOnMainSync { clientField.set(Api, sites) }
             watch(title, "fa", null, prefs) { fragment, _ ->
@@ -254,6 +262,7 @@ object SubtitleChecks {
                 await("Spanish was not found for the second line") { cues.text.toString() == "$fa\n$es" }
                 runOnMainSync { fragment.hideControlsOverlay(false) }
                 settle()
+                runOnMainSync { check(field(fragment, "offered") == 0) { "The pill offers to make a subtitle that was found" } }
                 capture("subtitles-fa-es-$language")
                 open(fragment, "secondPage")
                 val found = fragment.getString(R.string.subtitle_found, name("es"), Subtitles.SUBSOURCE)
@@ -292,6 +301,74 @@ object SubtitleChecks {
                 capture("subtitles-second-none-$language")
             }
         } finally {
+            PlayerActivity.testMediaSource = null
+        }
+    }
+
+    /**
+     * A second subtitle nobody has: with a model's key in, the pill offers to make it, auto-skip never
+     * takes it, OK only opens the page that says the cost, and it goes for good, taken or sought past.
+     */
+    @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+    private fun Instrumentation.offer(language: String, prefs: android.content.SharedPreferences, clientField: java.lang.reflect.Field) {
+        val key = Settings.savedKey(Translator.GEMINI.id)
+        val autoSkip = Settings.autoSkip
+        PlayerActivity.testMediaSource = {
+            androidx.media3.exoplayer.source.SilenceMediaSource.Factory().setDurationUs(300_000_000).createMediaSource()
+        }
+        stream = TWO
+        setInTouchMode(false) // a remote's window, as on a TV
+        try {
+            runOnMainSync {
+                clientField.set(Api, sites)
+                Settings.saveKey(Translator.GEMINI.id, "")
+                Settings.autoSkip = true
+            }
+            watch("offer $language".hashCode(), "fa", "ja", prefs) { fragment, _ ->
+                await("The lookup did not end") { (field(field(fragment, "finds")!!, "filling") as? kotlinx.coroutines.Job)?.isCompleted == true }
+                fun panel() = field(fragment, "panel") as PlayerPanel
+                fun making() = field(field(field(fragment, "finds")!!, "lower")!!, "job")
+                settle()
+                settle() // past a tick of the player's clock, and auto-skip's sweep below
+                // A developer's build may have a key of its own in it.
+                runOnMainSync { check(Translator.model != null || field(fragment, "offered") == 0) { "The pill offers a model nobody has a key to" } }
+                runOnMainSync {
+                    Settings.saveKey(Translator.GEMINI.id, "fixture-key")
+                    fragment.hideControlsOverlay(false)
+                }
+                await("The pill does not offer to make the second subtitle") {
+                    field(fragment, "offered") == R.string.subtitle_make_ai && (field(fragment, "skip") as TextView).run {
+                        isShown && text.startsWith(fragment.getString(R.string.subtitle_make_ai)) && text.endsWith(fragment.getString(R.string.subtitle_none_language, Locale.forLanguageTag("ja").getDisplayLanguage(Locale.getDefault())))
+                    }
+                }
+                repeat(3) { settle() }
+                runOnMainSync { check(field(fragment, "offered") == R.string.subtitle_make_ai && !panel().isOpen) { "Auto-skip took the offer to make a subtitle" } }
+                capture("subtitles-second-make-$language")
+                if (language == "fa") {
+                    // Taken, it only asks; not now, and it is gone.
+                    sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+                    val cancel = fragment.getString(R.string.sheet_cancel)
+                    await("The pill did not open the page that says the cost") {
+                        row(fragment, fragment.getString(R.string.translation_confirm)) != null && row(fragment, cancel)?.hasFocus() == true
+                    }
+                    settle()
+                    capture("subtitles-second-make-confirm-$language")
+                    runOnMainSync { check(making() == null) { "A translation started before it was confirmed" } }
+                    runOnMainSync { checkNotNull(row(fragment, cancel)).performClick() }
+                } else {
+                    // Its seconds over, or sought past.
+                    runOnMainSync { (field(fragment, "player") as androidx.media3.common.Player).run { seekTo(currentPosition + 60_000) } }
+                }
+                await("The offer did not go") { field(fragment, "offered") == 0 && !panel().isOpen }
+                settle()
+                settle()
+                runOnMainSync { check(field(fragment, "offered") == 0 && making() == null) { "The offer came back" } }
+            }
+        } finally {
+            runOnMainSync {
+                Settings.saveKey(Translator.GEMINI.id, key)
+                Settings.autoSkip = autoSkip
+            }
             PlayerActivity.testMediaSource = null
         }
     }

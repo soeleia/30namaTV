@@ -47,6 +47,8 @@
     <string name="subtitle_error_quota">Today\'s %s allowance is used up. Try another subtitle.</string>
     <string name="subtitle_error_file">This subtitle wouldn\'t open. Try another one.</string>
     <string name="subtitle_translate">Make %s subtitles</string>
+    <string name="subtitle_make_ai">Make with AI</string>
+    <string name="subtitle_none_language">No %s subtitles found</string>
     <string name="subtitle_translate_by">Translated by %s</string>
     <string name="subtitle_translate_finding">Finding English subtitles…</string>
     <string name="subtitle_translating">Translating… %s%%</string>
